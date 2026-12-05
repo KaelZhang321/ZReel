@@ -116,6 +116,9 @@ struct ContentView: View {
         .sheet(item: $state.rematchTargetMedia) { media in
             RematchSheetView(state: state, media: media)
         }
+        .sheet(item: $state.pendingIMDbConfirmation) { pending in
+            IMDbConfirmCandidateSheetView(state: state, pending: pending)
+        }
         .sheet(item: $state.editingNotesMedia) { media in
             NotesEditorSheetView(state: state, media: media)
         }

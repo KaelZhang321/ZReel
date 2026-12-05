@@ -17,7 +17,7 @@ extension AppState {
         overrideDisplayName: String? = nil,
         autoPlay: Bool = false
     ) async {
-        guard let database else { return }
+        guard database != nil else { return }
         guard let magnetURI = MediaFilenameParser.expandBareInfoHashIfNeeded(rawInput) else {
             showToast("请输入有效的 magnet:? 链接或 40 位 InfoHash")
             return
@@ -53,11 +53,76 @@ extension AppState {
         }
 
         let parsed = MediaFilenameParser.parse(rawLabel)
+        let preferredType: MediaType = (parsed.season != nil || parsed.episode != nil) ? .tv : .movie
+
+        ingestStatusMessage = "正在 IMDb 检索《\(parsed.cleanTitle)》\(parsed.releaseYear.map { " (\($0))" } ?? "")..."
+        var candidates = (try? await IMDbLookupService.searchTitles(
+            query: parsed.cleanTitle,
+            targetYear: parsed.releaseYear,
+            preferredType: preferredType
+        )) ?? []
+
+        if candidates.isEmpty {
+            let asciiOnly = String(parsed.cleanTitle.unicodeScalars.filter { $0.isASCII }.map(Character.init))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if asciiOnly.count >= 2 && asciiOnly != parsed.cleanTitle {
+                candidates = (try? await IMDbLookupService.searchTitles(
+                    query: asciiOnly,
+                    targetYear: parsed.releaseYear,
+                    preferredType: preferredType
+                )) ?? []
+            }
+        }
+
+        // If IMDb returned candidates but confidence is < 85% (ambiguous / remake / missing year),
+        // surface the Top-3 poster confirmation sheet for instant 1-click user disambiguation.
+        if let best = candidates.first, best.confidenceScore < 85 && candidates.count > 1 {
+            showingAddMagnetSheet = false
+            pendingIMDbConfirmation = PendingMagnetIMDbConfirmation(
+                magnetURI: magnetURI,
+                infoHash: infoHash,
+                rawLabel: rawLabel,
+                parsed: parsed,
+                candidates: Array(candidates.prefix(3)),
+                autoPlay: autoPlay
+            )
+            return
+        }
+
+        await finalizeMagnetIngest(
+            magnetURI: magnetURI,
+            infoHash: infoHash,
+            rawLabel: rawLabel,
+            parsed: parsed,
+            selectedCandidate: candidates.first,
+            autoPlay: autoPlay
+        )
+    }
+
+    func finalizeMagnetIngest(
+        magnetURI: String,
+        infoHash: String?,
+        rawLabel: String,
+        parsed: ParsedMediaFilename,
+        selectedCandidate: IMDbSearchCandidate?,
+        autoPlay: Bool
+    ) async {
+        guard let database else { return }
+
+        isIngestingMagnet = true
+        defer {
+            isIngestingMagnet = false
+            ingestStatusMessage = ""
+        }
+
         let sourceId = "mag-\(infoHash ?? UUID().uuidString)"
         let draftMediaId = "imdb-draft-\(infoHash ?? UUID().uuidString)"
 
-        ingestStatusMessage = "正在 IMDb 检索《\(parsed.cleanTitle)》\(parsed.releaseYear.map { " (\($0))" } ?? "")..."
-        let imdbMeta = try? await IMDbLookupService.resolveFromParsedFilename(parsed)
+        var imdbMeta: IMDbEnrichedMetadata? = nil
+        if let selectedCandidate {
+            ingestStatusMessage = "正在获取 IMDb《\(selectedCandidate.title)》完整详情与海报..."
+            imdbMeta = await IMDbLookupService.fetchDetails(for: selectedCandidate)
+        }
 
         var targetItem: MediaItem
         if let meta = imdbMeta,

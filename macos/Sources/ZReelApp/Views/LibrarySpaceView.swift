@@ -20,36 +20,73 @@ struct LibrarySpaceView: View {
             let h = geo.size.height
             let hPad: CGFloat = w < 980 ? 18 : 28
 
-            VStack(spacing: 0) {
-                filterActionBar(width: w, hPad: hPad)
-
-                switch state.libraryViewStyle {
-                case .lightTable:
-                    if let media = state.selectedMedia {
-                        heroFocusStage(media, width: w, height: h, hPad: hPad)
-                    } else {
-                        emptyStateView(width: w)
-                    }
-                case .grid:
-                    if state.filteredMediaItems.isEmpty {
-                        emptyStateView(width: w)
-                    } else {
-                        gridView(hPad: hPad)
-                    }
-                case .timeline:
-                    if state.filteredMediaItems.isEmpty {
-                        emptyStateView(width: w)
-                    } else {
-                        timelineView(hPad: hPad)
-                    }
+            ZStack(alignment: .top) {
+                if state.libraryViewStyle == .lightTable, let media = state.selectedMedia {
+                    CachedBackdropBannerView(media: media)
+                        .frame(width: w, height: min(440, h * 0.65))
+                        .clipped()
                 }
 
-                if !state.mediaItems.isEmpty {
-                    filmstripDock(compact: h < 720, hPad: hPad)
+                VStack(spacing: 0) {
+                    filterActionBar(width: w, hPad: hPad)
+
+                    switch state.libraryViewStyle {
+                    case .lightTable:
+                        if let media = state.selectedMedia {
+                            heroFocusStage(media, width: w, height: h, hPad: hPad)
+                        } else {
+                            emptyStateView(width: w)
+                        }
+                    case .grid:
+                        if state.filteredMediaItems.isEmpty {
+                            emptyStateView(width: w)
+                        } else {
+                            gridView(hPad: hPad)
+                        }
+                    case .timeline:
+                        if state.filteredMediaItems.isEmpty {
+                            emptyStateView(width: w)
+                        } else {
+                            timelineView(hPad: hPad)
+                        }
+                    }
+
+                    if !state.mediaItems.isEmpty {
+                        filmstripDock(compact: h < 720, hPad: hPad)
+                    }
                 }
             }
             .frame(width: w, height: h)
         }
+        .focusable(!state.mediaItems.isEmpty)
+        .onKeyPress { press in
+            handleFilmstripKeyPress(press)
+        }
+    }
+
+    private func handleFilmstripKeyPress(_ press: KeyPress) -> KeyPress.Result {
+        guard !state.filteredMediaItems.isEmpty, state.libraryViewStyle == .lightTable else {
+            return .ignored
+        }
+        let items = state.filteredMediaItems
+        let currentIdx = items.firstIndex(where: { $0.id == state.selectedMedia?.id }) ?? 0
+        if press.key == .leftArrow {
+            let prev = items[(currentIdx - 1 + items.count) % items.count]
+            withAnimation(.easeOut(duration: 0.2)) {
+                state.selectedMediaId = prev.id
+            }
+            return .handled
+        } else if press.key == .rightArrow {
+            let next = items[(currentIdx + 1) % items.count]
+            withAnimation(.easeOut(duration: 0.2)) {
+                state.selectedMediaId = next.id
+            }
+            return .handled
+        } else if press.key == .return, let current = state.selectedMedia {
+            state.play(media: current)
+            return .handled
+        }
+        return .ignored
     }
 
     // MARK: - Responsive Filter & Action Bar
@@ -1023,6 +1060,11 @@ struct LibrarySpaceView: View {
                 Text("35MM 胶片导览带 · \(state.filteredMediaItems.count) / \(state.mediaItems.count) 部藏片")
                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ZReelTheme.textSecondary)
+                if state.libraryViewStyle == .lightTable && state.filteredMediaItems.count > 1 {
+                    Text("· ← → 切胶片 · ↵ 放映")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.textMuted)
+                }
                 Spacer()
                 HStack(spacing: 3) {
                     ForEach(LibraryViewStyle.allCases, id: \.self) { style in
@@ -1043,50 +1085,60 @@ struct LibrarySpaceView: View {
 
             VStack(spacing: 6) {
                 SprocketStrip()
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 10) {
-                        ForEach(state.filteredMediaItems) { item in
-                            let selected = item.id == state.selectedMedia?.id
-                            Button {
-                                state.selectedMediaId = item.id
-                            } label: {
-                                HStack(spacing: 10) {
-                                    CachedPosterView(media: item, width: thumbW, height: thumbH, cornerRadius: 6, showEditorialFallback: false)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 10) {
+                            ForEach(state.filteredMediaItems) { item in
+                                let selected = item.id == state.selectedMedia?.id
+                                Button {
+                                    state.selectedMediaId = item.id
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        CachedPosterView(media: item, width: thumbW, height: thumbH, cornerRadius: 6, showEditorialFallback: false)
 
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text("\(item.releaseYear) · \(item.sources.count) 源")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(ZReelTheme.textMuted)
-                                        Text(item.title)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(ZReelTheme.textPrimary)
-                                            .lineLimit(1)
-                                        HStack(spacing: 8) {
-                                            if let imdb = item.imdbRating {
-                                                Text("IMDb \(String(format: "%.1f", imdb.score))")
-                                                    .foregroundStyle(ZReelTheme.tungsten)
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text("\(item.releaseYear) · \(item.sources.count) 源")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(ZReelTheme.textMuted)
+                                            Text(item.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(ZReelTheme.textPrimary)
+                                                .lineLimit(1)
+                                            HStack(spacing: 8) {
+                                                if let imdb = item.imdbRating {
+                                                    Text("IMDb \(String(format: "%.1f", imdb.score))")
+                                                        .foregroundStyle(ZReelTheme.tungsten)
+                                                }
+                                                if let db = item.doubanRating {
+                                                    Text("豆 \(String(format: "%.1f", db.score))")
+                                                        .foregroundStyle(ZReelTheme.doubanGreen)
+                                                }
                                             }
-                                            if let db = item.doubanRating {
-                                                Text("豆 \(String(format: "%.1f", db.score))")
-                                                    .foregroundStyle(ZReelTheme.doubanGreen)
-                                            }
+                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
                                         }
-                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        Spacer(minLength: 0)
                                     }
-                                    Spacer(minLength: 0)
+                                    .padding(7)
+                                    .frame(width: compact ? 220 : 244)
+                                    .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 9))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .stroke(selected ? ZReelTheme.tungsten : ZReelTheme.hairline, lineWidth: selected ? 1.6 : 1)
+                                    )
                                 }
-                                .padding(7)
-                                .frame(width: compact ? 220 : 244)
-                                .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 9))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9)
-                                        .stroke(selected ? ZReelTheme.tungsten : ZReelTheme.hairline, lineWidth: selected ? 1.6 : 1)
-                                )
+                                .buttonStyle(.plain)
+                                .id(item.id)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .onChange(of: state.selectedMediaId) { _, newId in
+                        if let newId {
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                proxy.scrollTo(newId, anchor: .center)
+                            }
                         }
                     }
-                    .padding(.vertical, 2)
                 }
                 SprocketStrip()
             }

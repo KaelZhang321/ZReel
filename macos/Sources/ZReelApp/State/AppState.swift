@@ -57,6 +57,16 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct PendingMagnetIMDbConfirmation: Identifiable {
+    let id = UUID()
+    let magnetURI: String
+    let infoHash: String?
+    let rawLabel: String
+    let parsed: ParsedMediaFilename
+    let candidates: [IMDbSearchCandidate]
+    let autoPlay: Bool
+}
+
 /// Core observable application state. Domain operations are cleanly split across:
 /// - `AppState+Playback.swift` (Playback, Episodes, VLC controls, Subtitles, DLNA Cast, Cache)
 /// - `AppState+Library.swift` (TMDB/IMDb/Douban/OMDb, Scanner, Rematch, Cloud Sync, NFO)
@@ -76,6 +86,7 @@ final class AppState {
     var showingAddMagnetSheet: Bool = false
     var showingTransfersSheet: Bool = false
     var rematchTargetMedia: MediaItem?
+    var pendingIMDbConfirmation: PendingMagnetIMDbConfirmation?
     var isIngestingMagnet: Bool = false
     var ingestStatusMessage: String = ""
 

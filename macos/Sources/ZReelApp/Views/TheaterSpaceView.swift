@@ -115,6 +115,9 @@ struct TheaterSpaceView: View {
     @State private var activeTab: TheaterInspectorTab = .stream
     @State private var showingDLNAPopover: Bool = false
     @State private var pipBox = PiPControllerBox()
+    @State private var isHUDVisible: Bool = true
+    @State private var isHoveringControls: Bool = false
+    @State private var hudHideTask: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geo in
@@ -135,6 +138,7 @@ struct TheaterSpaceView: View {
         .background(Color(hex: "#040507"))
         .focusable()
         .onKeyPress { press in
+            bumpHUDActivity()
             if press.key == .leftArrow {
                 state.seekRelative(-state.keybindingPreset.seekStepSeconds)
                 return .handled
@@ -145,6 +149,40 @@ struct TheaterSpaceView: View {
                 return .handled
             }
             return .ignored
+        }
+        .onChange(of: state.isPlaying) { _, _ in
+            bumpHUDActivity()
+        }
+        .onChange(of: showingDLNAPopover) { _, _ in
+            bumpHUDActivity()
+        }
+        .onDisappear {
+            hudHideTask?.cancel()
+        }
+    }
+
+    private func bumpHUDActivity() {
+        if !isHUDVisible {
+            withAnimation(.easeOut(duration: 0.18)) {
+                isHUDVisible = true
+            }
+        }
+        hudHideTask?.cancel()
+        guard state.isPlaying,
+              (state.activePlayingSource != nil || state.activeEpisode != nil),
+              !showingDLNAPopover,
+              !isHoveringControls else {
+            return
+        }
+        hudHideTask = Task {
+            try? await Task.sleep(for: .seconds(3.0))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard state.isPlaying, !showingDLNAPopover, !isHoveringControls else { return }
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    isHUDVisible = false
+                }
+            }
         }
     }
 
@@ -322,10 +360,16 @@ struct TheaterSpaceView: View {
                 }
                 .padding(16)
                 .background(LinearGradient(colors: [.black.opacity(0.72), .clear], startPoint: .top, endPoint: .bottom))
+                .opacity(isHUDVisible ? 1 : 0)
+                .allowsHitTesting(isHUDVisible)
+                .onHover { inside in
+                    isHoveringControls = inside
+                    bumpHUDActivity()
+                }
 
                 Spacer()
 
-                // Live External / Dual Subtitle Overlay
+                // Live External / Dual Subtitle Overlay (stays visible even when HUD fades out)
                 if let primary = snap.activePrimarySubtitle, !primary.isEmpty {
                     VStack(spacing: 4) {
                         Text(primary)
@@ -342,14 +386,29 @@ struct TheaterSpaceView: View {
                         }
                     }
                     .padding(.horizontal, 28)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, isHUDVisible ? 12 : 28)
+                    .animation(.easeInOut(duration: 0.35), value: isHUDVisible)
                 }
 
                 // Floating Cockpit HUD
                 floatingCockpit(canvasWidth: canvasWidth)
                     .padding(.horizontal, canvasWidth < 720 ? 10 : 18)
                     .padding(.bottom, 14)
+                    .opacity(isHUDVisible ? 1 : 0)
+                    .allowsHitTesting(isHUDVisible)
+                    .onHover { inside in
+                        isHoveringControls = inside
+                        bumpHUDActivity()
+                    }
             }
+        }
+        .onContinuousHover { phase in
+            if case .active = phase {
+                bumpHUDActivity()
+            }
+        }
+        .onTapGesture {
+            bumpHUDActivity()
         }
     }
 

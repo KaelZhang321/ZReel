@@ -58,3 +58,62 @@ struct CachedPosterView: View {
         }
     }
 }
+
+/// Cinematic low-opacity, vignette-masked movie backdrop banner for the Darkroom Hero Stage.
+/// Uses `media.backdropURL` when scraped, or softly blurs `media.posterURL` as an atmospheric wash.
+struct CachedBackdropBannerView: View {
+    let media: MediaItem
+    @State private var loadedImage: NSImage?
+
+    private var imageURL: String? {
+        if let b = media.backdropURL, !b.isEmpty { return b }
+        if let p = media.posterURL, !p.isEmpty { return p }
+        return nil
+    }
+
+    private var hasTrueBackdrop: Bool {
+        media.backdropURL?.isEmpty == false
+    }
+
+    var body: some View {
+        ZStack {
+            if let loadedImage {
+                Image(nsImage: loadedImage)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: hasTrueBackdrop ? 5 : 26)
+                    .saturation(1.1)
+                    .opacity(hasTrueBackdrop ? 0.24 : 0.16)
+                    .clipped()
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black.opacity(0.95), location: 0.0),
+                                .init(color: .black.opacity(0.65), location: 0.55),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(
+                        LinearGradient(
+                            colors: [ZReelTheme.void.opacity(0.45), .clear, ZReelTheme.void.opacity(0.75)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.45), value: loadedImage)
+        .task(id: imageURL) {
+            guard let urlStr = imageURL else {
+                loadedImage = nil
+                return
+            }
+            loadedImage = await PosterDiskCache.shared.image(for: urlStr)
+        }
+    }
+}
