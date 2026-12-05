@@ -52,6 +52,10 @@ const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.dler.org:6969/announce",
     "udp://tracker.bitsearch.to:1337/announce",
     "udp://retracker.lanta.me:2710/announce",
+    "udp://tracker.0x7c0.com:6969/announce",
+    "udp://p4p.arenabg.com:1337/announce",
+    "udp://tracker.filemail.com:6969/announce",
+    "udp://tracker-udp.gbitt.info:80/announce",
     "https://tracker.tamersunion.org:443/announce",
     "https://tracker.gbitt.info:443/announce",
     "https://tracker.lilithraws.org:443/announce",
@@ -391,6 +395,8 @@ async fn handle_add_torrent(
                     let opts = AddTorrentOptions {
                         overwrite: true,
                         trackers: Some(trackers),
+                        force_tracker_interval: Some(Duration::from_secs(60)),
+                        peer_limit: Some(256),
                         ..Default::default()
                     };
 
@@ -470,6 +476,8 @@ async fn handle_add_torrent(
     let opts = AddTorrentOptions {
         overwrite: true,
         trackers: Some(trackers),
+        force_tracker_interval: Some(Duration::from_secs(60)),
+        peer_limit: Some(256),
         ..Default::default()
     };
 

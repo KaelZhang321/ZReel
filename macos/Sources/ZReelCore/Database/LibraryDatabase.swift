@@ -789,7 +789,18 @@ public final class LibraryDatabase: @unchecked Sendable {
         INSERT INTO media_sources (id, media_id, source_type, display_name, uri, info_hash, file_index, file_size, resolution, dynamic_range, video_codec, audio_codec, has_zh_sub, peers_count, is_available)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-            display_name=excluded.display_name, uri=excluded.uri, file_size=excluded.file_size, peers_count=excluded.peers_count, is_available=excluded.is_available;
+            display_name=excluded.display_name,
+            uri=excluded.uri,
+            info_hash=excluded.info_hash,
+            file_index=excluded.file_index,
+            file_size=excluded.file_size,
+            resolution=excluded.resolution,
+            dynamic_range=excluded.dynamic_range,
+            video_codec=excluded.video_codec,
+            audio_codec=excluded.audio_codec,
+            has_zh_sub=excluded.has_zh_sub,
+            peers_count=excluded.peers_count,
+            is_available=excluded.is_available;
         """) { stmt in
             bindText(stmt, 1, src.id)
             bindText(stmt, 2, mediaId)

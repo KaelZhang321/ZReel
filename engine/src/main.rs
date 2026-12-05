@@ -11,9 +11,13 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use librqbit::limits::LimitsConfig;
-use librqbit::{Api, ConnectionOptions, DhtSessionConfig, ListenerMode, ListenerOptions, Session, SessionOptions};
+use librqbit::{
+    Api, ConnectionOptions, DhtSessionConfig, ListenerMode, ListenerOptions, PeerConnectionOptions,
+    Session, SessionOptions,
+};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -159,12 +163,17 @@ async fn main() -> anyhow::Result<()> {
         if anonymous_mode {
             opts.disable_local_service_discovery = true;
         }
-        if let Some(ref proxy_url) = socks_proxy {
-            opts.connect = Some(ConnectionOptions {
-                proxy_url: Some(proxy_url.clone()),
-                ..Default::default()
-            });
-        }
+        let tuned_peer_opts = PeerConnectionOptions {
+            connect_timeout: Some(Duration::from_secs(6)),
+            max_request_window: Some(256),
+            ..Default::default()
+        };
+        opts.connect = Some(ConnectionOptions {
+            proxy_url: socks_proxy.clone(),
+            peer_opts: Some(tuned_peer_opts),
+            ..Default::default()
+        });
+        opts.peer_limit = Some(256);
         if let Some(ref iface) = bind_device {
             opts.bind_device_name = Some(iface.clone());
         }
