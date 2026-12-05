@@ -7,6 +7,13 @@ import ZReelCore
 struct IMDbConfirmCandidateSheetView: View {
     @Bindable var state: AppState
     let pending: PendingMagnetIMDbConfirmation
+    @State private var refineQuery: String = ""
+    @State private var displayedCandidates: [IMDbSearchCandidate] = []
+    @State private var isRefining: Bool = false
+
+    private var activeCandidates: [IMDbSearchCandidate] {
+        displayedCandidates.isEmpty ? pending.candidates : displayedCandidates
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -22,21 +29,37 @@ struct IMDbConfirmCandidateSheetView: View {
                 .foregroundStyle(ZReelTheme.textSecondary)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("解析自磁力：\(pending.parsed.cleanTitle)\(pending.parsed.releaseYear.map { " (\($0))" } ?? "")")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(ZReelTheme.textPrimary)
-                Text("\(pending.parsed.resolution) · \(pending.parsed.dynamicRange) · \(pending.parsed.videoCodec) · \(pending.parsed.audioCodec)\(pending.parsed.hasZhSub ? " · 中字" : "")")
+                Text("\(pending.parsed.resolution) · \(pending.parsed.dynamicRange) · \(pending.parsed.videoCodec) · \(pending.parsed.audioCodec)\(pending.parsed.hasZhSub ? " · 中字" : "")\(pending.fileSize > 0 ? " · " + ByteCountFormatter.string(fromByteCount: pending.fileSize, countStyle: .file) : "")")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(ZReelTheme.textSecondary)
+
+                HStack(spacing: 6) {
+                    TextField("更换关键词重新检索 IMDb（如英文原名 + 年份）...", text: $refineQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                        .onSubmit { Task { await runRefineSearch() } }
+                    Button(isRefining ? "检索中..." : "重搜 IMDb") {
+                        Task { await runRefineSearch() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isRefining || refineQuery.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairline, lineWidth: 1))
+            .onAppear {
+                if refineQuery.isEmpty { refineQuery = pending.parsed.cleanTitle }
+            }
 
             VStack(spacing: 9) {
-                ForEach(pending.candidates.prefix(3)) { cand in
+                ForEach(activeCandidates.prefix(3)) { cand in
                     Button {
                         state.pendingIMDbConfirmation = nil
                         Task {
@@ -46,7 +69,9 @@ struct IMDbConfirmCandidateSheetView: View {
                                 rawLabel: pending.rawLabel,
                                 parsed: pending.parsed,
                                 selectedCandidate: cand,
-                                autoPlay: pending.autoPlay
+                                autoPlay: pending.autoPlay,
+                                fileSize: pending.fileSize,
+                                fileIndex: pending.fileIndex
                             )
                         }
                     } label: {
@@ -121,7 +146,9 @@ struct IMDbConfirmCandidateSheetView: View {
                             rawLabel: pending.rawLabel,
                             parsed: pending.parsed,
                             selectedCandidate: nil,
-                            autoPlay: pending.autoPlay
+                            autoPlay: pending.autoPlay,
+                            fileSize: pending.fileSize,
+                            fileIndex: pending.fileIndex
                         )
                     }
                 }
@@ -132,6 +159,16 @@ struct IMDbConfirmCandidateSheetView: View {
         .padding(18)
         .frame(width: 540)
         .background(ZReelTheme.surface)
+    }
+
+    private func runRefineSearch() async {
+        let q = refineQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        isRefining = true
+        defer { isRefining = false }
+        if let results = try? await IMDbLookupService.searchTitles(query: q, targetYear: pending.parsed.releaseYear) {
+            displayedCandidates = Array(results.prefix(5))
+        }
     }
 }
 

@@ -41,15 +41,63 @@ extension AppState {
                 .removingPercentEncoding ?? ""
         }
 
-        // If magnet has no `dn=` and Rust sidecar is running, try probing torrent metadata name
-        if rawLabel.isEmpty && engineConnected {
-            ingestStatusMessage = "磁力未含片名，正在通过 Rust 引擎探测元数据..."
-            if let resp = try? await sidecarClient.submitMagnet(magnetURI), !resp.name.isEmpty {
-                rawLabel = resp.name
+        var probedFileSize: Int64 = 0
+        var probedPrimaryIndex: Int = 0
+
+        // If bare magnet has no `dn=` and no manual title override, resolve via dual-channel:
+        // 1) Fast HTTPS DHT metadata index (< 1s, works behind system proxy / UDP firewall)
+        // 2) Live Rust librqbit BEP 9 probe over ephemeral UDP DHT + public trackers
+        if rawLabel.isEmpty, let infoHash {
+            ingestStatusMessage = "裸磁力不含片名，正在通过 DHT 公共索引与 P2P 引擎解析种子元数据..."
+            if !engineConnected {
+                await bootSidecarAndStartPolling()
+            }
+            let liveTrackers = await DynamicTrackerService.shared.activeTrackers()
+            if let resolved = await MagnetMetadataResolver.resolveBareMagnet(
+                magnetURI: magnetURI,
+                infoHash: infoHash,
+                sidecarClient: engineConnected ? sidecarClient : nil,
+                trackers: liveTrackers
+            ) {
+                rawLabel = resolved.displayName
+                probedFileSize = resolved.fileSizeBytes
+                probedPrimaryIndex = resolved.primaryFileIndex
+                ingestStatusMessage = "已解析种子片名（\(resolved.sourceLabel)）：\(rawLabel)"
             }
         }
+
+        // If bare magnet still has no name (0 peers / dead swarm / UDP blocked), save as review draft & open IMDb Rematch modal!
         if rawLabel.isEmpty {
-            rawLabel = infoHash ?? "Untitled Magnet"
+            let shortHash = String((infoHash ?? UUID().uuidString).prefix(10))
+            let draftId = "bare-\(infoHash ?? UUID().uuidString)"
+            let src = MediaSource(
+                id: "mag-\(infoHash ?? UUID().uuidString)",
+                mediaId: draftId,
+                sourceType: .magnet,
+                displayName: "裸磁力 · 待探测做种",
+                uri: magnetURI,
+                infoHash: infoHash
+            )
+            let draft = MediaItem(
+                id: draftId,
+                frameCode: String(format: "%02dA", mediaItems.count + 1),
+                title: "待识别磁力 (\(shortHash))",
+                originalTitle: magnetURI,
+                releaseYear: Calendar.current.component(.year, from: Date()),
+                overview: "该裸磁力不含片名（&dn=），且 18 秒内未在 DHT / 公网 Tracker 探测到活跃做种节点（可能为死种/冷门种，或当前网络拦截了 UDP）。请在弹窗输入片名匹配 IMDb，或在设置中配置 P2P SOCKS5 代理。",
+                matchConfidence: 0,
+                sources: [src],
+                activity: UserActivity(mediaId: draftId, isFavorite: false, watchStatus: .wanted)
+            )
+            if let db = self.database {
+                try? db.upsertMediaItem(draft)
+                reloadLibrary()
+                selectedMediaId = draft.id
+            }
+            showingAddMagnetSheet = false
+            rematchTargetMedia = draft
+            showToast("18秒内未在 DHT/Tracker 探测到该裸磁力的做种节点，已弹出 IMDb 手动匹配")
+            return
         }
 
         let parsed = MediaFilenameParser.parse(rawLabel)
@@ -84,7 +132,9 @@ extension AppState {
                 rawLabel: rawLabel,
                 parsed: parsed,
                 candidates: Array(candidates.prefix(3)),
-                autoPlay: autoPlay
+                autoPlay: autoPlay,
+                fileSize: probedFileSize,
+                fileIndex: probedPrimaryIndex
             )
             return
         }
@@ -95,7 +145,9 @@ extension AppState {
             rawLabel: rawLabel,
             parsed: parsed,
             selectedCandidate: candidates.first,
-            autoPlay: autoPlay
+            autoPlay: autoPlay,
+            fileSize: probedFileSize,
+            fileIndex: probedPrimaryIndex
         )
     }
 
@@ -105,7 +157,9 @@ extension AppState {
         rawLabel: String,
         parsed: ParsedMediaFilename,
         selectedCandidate: IMDbSearchCandidate?,
-        autoPlay: Bool
+        autoPlay: Bool,
+        fileSize: Int64 = 0,
+        fileIndex: Int = 0
     ) async {
         guard let database else { return }
 
@@ -191,6 +245,8 @@ extension AppState {
             displayName: "磁力 · \(parsed.resolution)\(parsed.dynamicRange != "SDR" ? " \(parsed.dynamicRange)" : "")",
             uri: magnetURI,
             infoHash: infoHash,
+            fileIndex: fileIndex,
+            fileSize: fileSize,
             resolution: parsed.resolution,
             dynamicRange: parsed.dynamicRange,
             videoCodec: parsed.videoCodec,
@@ -665,6 +721,48 @@ extension AppState {
             } catch {
                 showToast("CSV 导入失败：\(error.localizedDescription)")
             }
+        }
+    }
+
+    func applyIMDbCandidateRematch(for item: MediaItem, candidate: IMDbSearchCandidate) async {
+        guard let database else { return }
+        isScrapingTMDB = true
+        defer { isScrapingTMDB = false }
+
+        let meta = await IMDbLookupService.fetchDetails(for: candidate)
+        var updated = item
+        updated.imdbId = meta.imdbId
+        updated.mediaType = meta.mediaType
+        updated.title = meta.title
+        updated.originalTitle = meta.originalTitle
+        updated.releaseYear = meta.releaseYear
+        updated.runtimeMinutes = meta.runtimeMinutes
+        if !meta.director.isEmpty { updated.director = meta.director }
+        if !meta.cast.isEmpty { updated.cast = meta.cast }
+        if !meta.overview.isEmpty { updated.overview = meta.overview }
+        if let poster = meta.posterURL {
+            updated.posterURL = poster
+            if let hex = await PosterDiskCache.shared.dominantAccentHex(for: poster) {
+                updated.accentHex = hex
+            }
+        }
+        updated.matchConfidence = 100
+        if let score = meta.ratingScore, score > 0 {
+            updated.ratings.removeAll { $0.source == .imdb }
+            updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: score, voteCount: meta.ratingVotes))
+        } else if let offline = try? database.lookupImdbOfflineRating(imdbId: meta.imdbId) {
+            updated.ratings.removeAll { $0.source == .imdb }
+            updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: offline.averageRating, voteCount: offline.numVotes))
+        }
+
+        do {
+            try database.upsertMediaItem(updated)
+            reloadLibrary()
+            selectedMediaId = updated.id
+            rematchTargetMedia = nil
+            showToast("已通过 IMDb 补全：《\(updated.title)》(\(meta.releaseYear))")
+        } catch {
+            showToast("保存 IMDb 匹配失败：\(error.localizedDescription)")
         }
     }
 

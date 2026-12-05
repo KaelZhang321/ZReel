@@ -823,6 +823,28 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(remaining.map(\.id), ["imdb-tt0133093"])
     }
 
+    func testMagnetMetadataResolverParsesPublicDHTArchiveAndFeedsFilenameParser() throws {
+        let html = """
+        <html><head><title>欢迎.2160p.电影港 地址发布页 www.dygang.me 收藏不迷路 种子</title></head>
+        <body>
+        <div class="fa fa-folder-open"><span style="margin-inline-start:0.3em">欢迎.2160p.电影港 地址发布页 www.dygang.me 收藏不迷路</span></div>
+        <div class="fa fa-file-video-o"><span style="margin-inline-start:0.3em">欢迎.2160p.HD国语中字无水印[最新电影www.dyg7.com].mkv</span></div>
+        <span style="color:#666">5.78&#xA0;GB</span>
+        </body></html>
+        """
+        let resolved = try XCTUnwrap(MagnetMetadataResolver.parseBTDigHTML(
+            html,
+            infoHash: "82ec667f57e140f4fea20e077083d8d5625b187f"
+        ))
+        XCTAssertEqual(resolved.displayName, "欢迎.2160p.HD国语中字无水印[最新电影www.dyg7.com].mkv")
+        XCTAssertGreaterThan(resolved.fileSizeBytes, 6_000_000_000)
+
+        let parsed = MediaFilenameParser.parse(resolved.displayName)
+        XCTAssertEqual(parsed.cleanTitle, "欢迎")
+        XCTAssertEqual(parsed.resolution, "2160p")
+        XCTAssertTrue(parsed.hasZhSub)
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

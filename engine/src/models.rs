@@ -47,6 +47,24 @@ pub struct AddTorrentRequest {
     pub trackers: Option<Vec<String>>,
 }
 
+#[derive(Deserialize)]
+pub struct ProbeTorrentRequest {
+    pub magnet: Option<String>,
+    pub torrent_base64: Option<String>,
+    pub trackers: Option<Vec<String>>,
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ProbeTorrentResponse {
+    pub info_hash: String,
+    pub name: String,
+    pub total_bytes: u64,
+    pub primary_file_index: usize,
+    pub primary_file_name: Option<String>,
+    pub files: Vec<EngineTorrentFile>,
+}
+
 #[derive(Deserialize, Default)]
 pub struct DeleteQuery {
     #[serde(default)]

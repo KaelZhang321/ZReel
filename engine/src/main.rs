@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use librqbit::limits::LimitsConfig;
-use librqbit::{Api, ConnectionOptions, Session, SessionOptions};
+use librqbit::{Api, ConnectionOptions, DhtSessionConfig, Session, SessionOptions};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -102,10 +102,16 @@ async fn main() -> anyhow::Result<()> {
     let resolved_cache = cache_dir.unwrap_or_else(default_cache_dir);
     std::fs::create_dir_all(&resolved_cache)?;
 
-    let build_opts = |no_dht: bool, no_listen: bool| {
+    let build_opts = |ephemeral_dht: bool, no_dht: bool, no_listen: bool| {
         let mut opts = SessionOptions::default();
         if no_dht || anonymous_mode {
             opts.dht = None;
+        } else if ephemeral_dht {
+            opts.dht = Some(DhtSessionConfig {
+                port: Some(0),
+                persistence: None,
+                bootstrap_addrs: None,
+            });
         }
         if no_listen {
             opts.listen = None;
@@ -130,14 +136,37 @@ async fn main() -> anyhow::Result<()> {
         opts
     };
 
-    let session = match Session::new_with_opts(resolved_cache.clone(), build_opts(disable_dht, false)).await {
+    let session = match Session::new_with_opts(
+        resolved_cache.clone(),
+        build_opts(false, disable_dht, false),
+    )
+    .await
+    {
         Ok(s) => s,
-        Err(first_err) if !disable_dht => {
+        Err(first_err) if !disable_dht && !anonymous_mode => {
             warn!(
-                "Primary librqbit session bind failed ({}), retrying without persistent DHT/fixed listen port...",
+                "Primary persistent DHT port busy ({}), retrying with ephemeral UDP DHT port...",
                 first_err
             );
-            Session::new_with_opts(resolved_cache.clone(), build_opts(true, true)).await?
+            match Session::new_with_opts(
+                resolved_cache.clone(),
+                build_opts(true, false, true),
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(second_err) => {
+                    warn!(
+                        "Ephemeral DHT bind failed ({}), falling back to tracker-only session...",
+                        second_err
+                    );
+                    Session::new_with_opts(
+                        resolved_cache.clone(),
+                        build_opts(false, true, true),
+                    )
+                    .await?
+                }
+            }
         }
         Err(err) => return Err(err),
     };

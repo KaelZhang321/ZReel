@@ -65,6 +65,8 @@ struct PendingMagnetIMDbConfirmation: Identifiable {
     let parsed: ParsedMediaFilename
     let candidates: [IMDbSearchCandidate]
     let autoPlay: Bool
+    let fileSize: Int64
+    let fileIndex: Int
 }
 
 /// Core observable application state. Domain operations are cleanly split across:

@@ -120,6 +120,24 @@ public struct CastGrantResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct ProbeTorrentResponse: Codable, Equatable, Sendable {
+    public let infoHash: String
+    public let name: String
+    public let totalBytes: Int64
+    public let primaryFileIndex: Int
+    public let primaryFileName: String?
+    public let files: [EngineTorrentFile]
+
+    enum CodingKeys: String, CodingKey {
+        case infoHash = "info_hash"
+        case name
+        case totalBytes = "total_bytes"
+        case primaryFileIndex = "primary_file_index"
+        case primaryFileName = "primary_file_name"
+        case files
+    }
+}
+
 public struct EngineTorrentResponse: Codable, Equatable, Sendable {
     public let id: Int?
     public let infoHash: String
@@ -251,6 +269,39 @@ public struct SidecarClient: Sendable {
             throw ZReelError.sidecarUnavailable("无法提交磁力任务至 Rust 引擎：\(msg)")
         }
         return try JSONDecoder().decode(EngineTorrentResponse.self, from: data)
+    }
+
+    /// Pure BEP 9 metadata probe (`POST /api/v1/torrents/probe`) via DHT + UDP/HTTP/HTTPS trackers
+    /// without downloading video bytes to disk. Ideal for resolving bare magnets lacking `&dn=`.
+    public func probeMagnet(
+        _ magnetURI: String,
+        trackers: [String] = [],
+        timeoutSeconds: Int = 18
+    ) async throws -> ProbeTorrentResponse {
+        struct Payload: Encodable {
+            let magnet: String
+            let trackers: [String]?
+            let timeout_secs: Int
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/v1/torrents/probe"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = TimeInterval(timeoutSeconds + 6)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyAuth(to: &req)
+        req.httpBody = try JSONEncoder().encode(
+            Payload(
+                magnet: magnetURI,
+                trackers: trackers.isEmpty ? nil : trackers,
+                timeout_secs: timeoutSeconds
+            )
+        )
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let msg = String(data: data, encoding: .utf8) ?? "探测超时"
+            throw ZReelError.sidecarUnavailable(msg)
+        }
+        return try JSONDecoder().decode(ProbeTorrentResponse.self, from: data)
     }
 
     public func submitTorrentData(_ torrentData: Data, trackers: [String] = []) async throws -> EngineTorrentResponse {

@@ -28,8 +28,8 @@ use crate::cast::{
 };
 use crate::models::{
     AddTorrentRequest, CachePruneRequest, CachePruneResponse, CacheStatsResponse, DeleteQuery,
-    EngineTorrentFile, EngineTorrentResponse, ErrorBody, HealthResponse, SaveTorrentFileRequest,
-    SaveTorrentFileResponse,
+    EngineTorrentFile, EngineTorrentResponse, ErrorBody, HealthResponse, ProbeTorrentRequest,
+    ProbeTorrentResponse, SaveTorrentFileRequest, SaveTorrentFileResponse,
 };
 use crate::streaming::{
     coalesce_bitfield_ranges, is_subtitle_file, is_video_candidate, select_primary_video_file,
@@ -40,11 +40,20 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.org:1337/announce",
+    "http://tracker.opentrackr.org:1337/announce",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://exodus.desync.com:6969/announce",
     "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
+    "udp://retracker.lanta.me:2710/announce",
     "https://tracker.tamersunion.org:443/announce",
+    "https://tracker.gbitt.info:443/announce",
+    "https://tracker.lilithraws.org:443/announce",
+    "http://tracker.bt4g.com:2095/announce",
+    "http://tracker.files.fm:6969/announce",
 ];
 
 #[derive(Clone)]
@@ -62,6 +71,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(handle_health))
         .route("/api/v1/events", get(handle_sse_events))
         .route("/api/v1/torrents", get(handle_list_torrents).post(handle_add_torrent))
+        .route("/api/v1/torrents/probe", post(handle_probe_torrent))
         .route(
             "/api/v1/torrents/{id_or_hash}",
             get(handle_get_torrent).delete(handle_delete_torrent),
@@ -193,10 +203,18 @@ async fn handle_add_torrent(
         return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
     };
 
-    let added = api
-        .api_add_torrent(add, Some(opts))
-        .await
-        .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("failed to add torrent: {}", e)))?;
+    let added = tokio::time::timeout(
+        Duration::from_secs(45),
+        api.api_add_torrent(add, Some(opts)),
+    )
+    .await
+    .map_err(|_| {
+        err_json(
+            StatusCode::REQUEST_TIMEOUT,
+            "metadata_timeout: 45秒内未从 DHT/Tracker 连接到做种节点",
+        )
+    })?
+    .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("failed to add torrent: {}", e)))?;
 
     let target = added
         .id
@@ -210,6 +228,94 @@ async fn handle_add_torrent(
     spawn_head_tail_prefetch(api.clone(), target, resp.primary_file_index);
 
     Ok((StatusCode::CREATED, Json(resp)))
+}
+
+/// Pure BEP 9 metadata probe (`list_only: true`) with bounded timeout:
+/// resolves torrent name, file tree, and sizes over DHT + UDP/HTTP/HTTPS trackers without writing any video bytes to disk.
+async fn handle_probe_torrent(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ProbeTorrentRequest>,
+) -> Result<Json<ProbeTorrentResponse>, (StatusCode, Json<ErrorBody>)> {
+    let api = require_api(&state)?;
+
+    let mut trackers: Vec<String> = DEFAULT_PUBLIC_TRACKERS.iter().map(|s| s.to_string()).collect();
+    if let Some(extra) = req.trackers {
+        for tr in extra {
+            if !trackers.contains(&tr) {
+                trackers.push(tr);
+            }
+        }
+    }
+
+    let add = if let Some(ref b64) = req.torrent_base64 {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("invalid torrent_base64: {}", e)))?;
+        AddTorrent::from_bytes(Bytes::from(raw))
+    } else if let Some(ref magnet) = req.magnet {
+        let trimmed = magnet.trim();
+        if trimmed.is_empty() {
+            return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
+        }
+        AddTorrent::from_url(trimmed.to_string())
+    } else {
+        return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
+    };
+
+    let opts = AddTorrentOptions {
+        list_only: true,
+        overwrite: true,
+        trackers: Some(trackers),
+        ..Default::default()
+    };
+
+    let timeout_secs = req.timeout_secs.unwrap_or(18).clamp(5, 45);
+    let added = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        api.api_add_torrent(add, Some(opts)),
+    )
+    .await
+    .map_err(|_| {
+        err_json(
+            StatusCode::REQUEST_TIMEOUT,
+            format!(
+                "metadata_timeout: {}秒内未在 DHT/Tracker 中找到可用做种节点",
+                timeout_secs
+            ),
+        )
+    })?
+    .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("probe failed: {}", e)))?;
+
+    let details = added.details;
+    let files: Vec<EngineTorrentFile> = details
+        .files
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(index, f)| EngineTorrentFile {
+            index,
+            is_video: is_video_candidate(&f.name, f.length),
+            is_subtitle: is_subtitle_file(&f.name),
+            name: f.name,
+            length: f.length,
+        })
+        .collect();
+    let total_bytes: u64 = files.iter().map(|f| f.length).sum();
+    let primary_file_index = select_primary_video_file(&files).unwrap_or(0);
+    let primary_file_name = files.get(primary_file_index).map(|f| f.name.clone());
+    let short_hash: String = details.info_hash.chars().take(8).collect();
+    let name = details
+        .name
+        .unwrap_or_else(|| primary_file_name.clone().unwrap_or_else(|| format!("torrent-{}", short_hash)));
+
+    Ok(Json(ProbeTorrentResponse {
+        info_hash: details.info_hash,
+        name,
+        total_bytes,
+        primary_file_index,
+        primary_file_name,
+        files,
+    }))
 }
 
 async fn handle_get_torrent(

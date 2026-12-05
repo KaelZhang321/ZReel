@@ -7,11 +7,17 @@ public actor DynamicTrackerService {
 
     public static let fallbackTrackers: [String] = [
         "udp://tracker.opentrackr.org:1337/announce",
+        "http://tracker.opentrackr.org:1337/announce",
         "udp://open.stealth.si:80/announce",
         "udp://tracker.torrent.eu.org:451/announce",
         "udp://exodus.desync.com:6969/announce",
         "udp://tracker.openbittorrent.com:6969/announce",
-        "https://tracker.tamersunion.org:443/announce"
+        "udp://open.demonii.com:1337/announce",
+        "udp://explodie.org:6969/announce",
+        "https://tracker.tamersunion.org:443/announce",
+        "https://tracker.gbitt.info:443/announce",
+        "https://tracker.lilithraws.org:443/announce",
+        "http://tracker.bt4g.com:2095/announce"
     ]
 
     private var cachedTrackers: [String] = []

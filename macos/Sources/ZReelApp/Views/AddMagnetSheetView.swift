@@ -13,6 +13,16 @@ struct AddMagnetSheetView: View {
         MediaFilenameParser.expandBareInfoHashIfNeeded(magnetInput)
     }
 
+    private var hasEmbeddedDisplayName: Bool {
+        guard let uri = expandedMagnet else { return false }
+        let dn = URLComponents(string: uri)?.queryItems?.first(where: { $0.name == "dn" })?.value ?? ""
+        return !dn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var isBareMagnetWithoutName: Bool {
+        expandedMagnet != nil && !hasEmbeddedDisplayName && customNameOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var previewLabel: String {
         let override = customNameOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         if !override.isEmpty { return override }
@@ -72,7 +82,20 @@ struct AddMagnetSheetView: View {
                     .font(.system(size: 12))
             }
 
-            if let parsed = previewParsed {
+            if isBareMagnetWithoutName {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(ZReelTheme.tungsten)
+                        .padding(.top, 1)
+                    Text("检测到裸磁力（不含 &dn= 片名）：入库时将先通过 DHT + 公网 Tracker 探测种子名（最多 18 秒）；若为冷门/无做种磁力，建议直接在上方填写片名以秒速匹配 IMDb。")
+                        .font(.caption)
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ZReelTheme.tungsten.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.tungsten.opacity(0.35), lineWidth: 1))
+            } else if let parsed = previewParsed {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("实时文件名解析预览")
                         .font(.caption2.bold())

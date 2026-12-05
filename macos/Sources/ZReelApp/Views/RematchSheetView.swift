@@ -11,6 +11,7 @@ struct RematchSheetView: View {
     @State private var yearInput: String
     @State private var imdbInput: String
     @State private var doubanInput: String
+    @State private var imdbCandidates: [IMDbSearchCandidate] = []
     @State private var candidates: [TMDBSearchCandidate] = []
     @State private var isSearching = false
     @State private var errorHint: String?
@@ -18,8 +19,9 @@ struct RematchSheetView: View {
     init(state: AppState, media: MediaItem) {
         self.state = state
         self.media = media
-        _searchQuery = State(initialValue: media.title)
-        _titleInput = State(initialValue: media.title)
+        let cleanInitial = media.title.hasPrefix("待识别磁力") ? "" : media.title
+        _searchQuery = State(initialValue: cleanInitial)
+        _titleInput = State(initialValue: cleanInitial)
         _yearInput = State(initialValue: String(media.releaseYear))
         _imdbInput = State(initialValue: media.imdbId ?? "")
         _doubanInput = State(initialValue: media.doubanId ?? "")
@@ -47,28 +49,67 @@ struct RematchSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // TMDB Top-3 Candidate Search
+                    // Zero-Key IMDb + Optional TMDB Candidate Search
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("方式 1：TMDB 候选一键绑定")
+                        Text("方式 1：IMDb 免 Key / TMDB 候选一键补全")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(ZReelTheme.tungsten)
                         HStack {
-                            TextField("输入中英文片名搜索 TMDB...", text: $searchQuery)
+                            TextField("输入中英文片名搜索 IMDb（无需 API Key）...", text: $searchQuery)
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit { Task { await runTMDBSearch() } }
-                            Button(isSearching ? "搜索中..." : "搜候选") {
-                                Task { await runTMDBSearch() }
+                                .onSubmit { Task { await runUnifiedSearch() } }
+                            Button(isSearching ? "搜索中..." : "搜 IMDb") {
+                                Task { await runUnifiedSearch() }
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(ZReelTheme.tungsten)
                             .foregroundStyle(ZReelTheme.void)
-                            .disabled(isSearching)
+                            .disabled(isSearching || searchQuery.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
 
                         if let errorHint {
                             Text(errorHint)
                                 .font(.caption)
                                 .foregroundStyle(.orange)
+                        }
+
+                        ForEach(imdbCandidates.prefix(4)) { cand in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text("IMDb")
+                                            .font(.system(size: 9.5, weight: .black))
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1.5)
+                                            .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 3))
+                                            .foregroundStyle(ZReelTheme.void)
+                                        Text(cand.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                        if let y = cand.releaseYear {
+                                            Text("(\(y))")
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(ZReelTheme.textSecondary)
+                                        }
+                                        Text("匹配 \(cand.confidenceScore)%")
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(ZReelTheme.doubanGreen.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(ZReelTheme.doubanGreen)
+                                    }
+                                    Text("\(cand.id)\(cand.starring.isEmpty ? "" : " · 主演：" + cand.starring.prefix(3).joined(separator: " / "))")
+                                        .font(.caption)
+                                        .foregroundStyle(ZReelTheme.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Button("选择补全") {
+                                    Task { await state.applyIMDbCandidateRematch(for: media, candidate: cand) }
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            .padding(10)
+                            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                         }
 
                         ForEach(candidates.prefix(3)) { cand in
@@ -164,18 +205,25 @@ struct RematchSheetView: View {
         .background(ZReelTheme.void)
     }
 
-    private func runTMDBSearch() async {
-        let client = TMDBClient(apiKey: state.tmdbAPIKey)
-        guard client.isConfigured else {
-            errorHint = "尚未填写 TMDB API Key，请先在暗房设置中配置，或直接使用下方方式 2 手动绑定。"
-            return
-        }
+    private func runUnifiedSearch() async {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
         isSearching = true
         errorHint = nil
         defer { isSearching = false }
+
         do {
-            candidates = try await client.searchMulti(query: searchQuery, targetYear: Int(yearInput), preferredType: media.mediaType)
-            if candidates.isEmpty { errorHint = "未找到匹配候选，请尝试更换英文原名。" }
+            let imdb = try await IMDbLookupService.searchTitles(query: q, targetYear: Int(yearInput), preferredType: media.mediaType)
+            self.imdbCandidates = imdb
+            if !state.tmdbAPIKey.isEmpty {
+                let client = TMDBClient(apiKey: state.tmdbAPIKey)
+                self.candidates = (try? await client.searchMulti(query: q, targetYear: Int(yearInput), preferredType: media.mediaType)) ?? []
+            } else {
+                self.candidates = []
+            }
+            if imdb.isEmpty && candidates.isEmpty {
+                errorHint = "未找到匹配候选，请尝试更换英文原名或核对拼写。"
+            }
         } catch {
             errorHint = error.localizedDescription
         }
