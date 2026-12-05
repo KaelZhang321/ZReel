@@ -1,6 +1,7 @@
 mod auth;
 mod cache;
 mod cast;
+mod dns;
 mod models;
 mod routes;
 mod streaming;
@@ -102,6 +103,31 @@ async fn main() -> anyhow::Result<()> {
     let resolved_cache = cache_dir.unwrap_or_else(default_cache_dir);
     std::fs::create_dir_all(&resolved_cache)?;
 
+    // Auto-detect Fake-IP TUN proxies (e.g. FlClash / Clash / Mihomo / Surge on macOS) whose
+    // upstream nodes drop BitTorrent handshakes, and transparently bind P2P sockets to the
+    // physical network interface with direct real-IPv4 DNS resolution.
+    if socks_proxy.is_none() && bind_device.is_none() && dns::detect_fake_ip_tun().await {
+        if let Some(phys_iface) = dns::detect_primary_physical_interface() {
+            info!(
+                "Detected Fake-IP TUN proxy (198.18.x.x); auto-binding P2P session to physical interface '{}' with direct IPv4 DNS",
+                phys_iface
+            );
+            bind_device = Some(phys_iface);
+        }
+    }
+
+    let resolved_dht_bootstrap: Option<Vec<String>> =
+        if bind_device.is_some() && !disable_dht && !anonymous_mode {
+            let addrs = dns::resolve_dht_bootstrap_addrs(bind_device.as_deref()).await;
+            if addrs.is_empty() {
+                None
+            } else {
+                Some(addrs)
+            }
+        } else {
+            None
+        };
+
     let build_opts = |ephemeral_dht: bool, no_dht: bool, no_listen: bool| {
         let mut opts = SessionOptions::default();
         if no_dht || anonymous_mode {
@@ -110,8 +136,12 @@ async fn main() -> anyhow::Result<()> {
             opts.dht = Some(DhtSessionConfig {
                 port: Some(0),
                 persistence: None,
-                bootstrap_addrs: None,
+                bootstrap_addrs: resolved_dht_bootstrap.clone(),
             });
+        } else if let Some(ref bootstrap) = resolved_dht_bootstrap {
+            let mut cfg = opts.dht.unwrap_or_default();
+            cfg.bootstrap_addrs = Some(bootstrap.clone());
+            opts.dht = Some(cfg);
         }
         if no_listen {
             opts.listen = None;
@@ -184,6 +214,7 @@ async fn main() -> anyhow::Result<()> {
         token,
         port: actual_port,
         cache_dir: resolved_cache.clone(),
+        bind_device: bind_device.clone(),
         lan_cast: Arc::new(Mutex::new(None)),
     };
 

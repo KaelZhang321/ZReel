@@ -111,7 +111,29 @@ pub struct AppState {
     pub token: Option<String>,
     pub port: u16,
     pub cache_dir: PathBuf,
+    pub bind_device: Option<String>,
     pub lan_cast: Arc<Mutex<Option<ActiveLanCast>>>,
+}
+
+async fn prepare_effective_trackers(state: &AppState, extra: Option<Vec<String>>) -> Vec<String> {
+    let mut trackers: Vec<String> = DEFAULT_PUBLIC_TRACKERS.iter().map(|s| s.to_string()).collect();
+    if let Some(list) = extra {
+        for tr in list {
+            let trimmed = tr.trim().to_string();
+            if !trimmed.is_empty() && !trackers.contains(&trimmed) {
+                trackers.push(trimmed);
+            }
+        }
+    }
+    if state.bind_device.is_some() {
+        let rewritten =
+            crate::dns::rewrite_trackers_for_direct_interface(&trackers, state.bind_device.as_deref())
+                .await;
+        if !rewritten.is_empty() {
+            return rewritten;
+        }
+    }
+    trackers
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -221,15 +243,7 @@ async fn handle_add_torrent(
     Json(req): Json<AddTorrentRequest>,
 ) -> Result<(StatusCode, Json<EngineTorrentResponse>), (StatusCode, Json<ErrorBody>)> {
     let api = require_api(&state)?;
-
-    let mut trackers: Vec<String> = DEFAULT_PUBLIC_TRACKERS.iter().map(|s| s.to_string()).collect();
-    if let Some(extra) = req.trackers {
-        for tr in extra {
-            if !trackers.contains(&tr) {
-                trackers.push(tr);
-            }
-        }
-    }
+    let trackers = prepare_effective_trackers(&state, req.trackers).await;
 
     let add = if let Some(ref b64) = req.torrent_base64 {
         let raw = base64::engine::general_purpose::STANDARD
@@ -286,15 +300,7 @@ async fn handle_probe_torrent(
     Json(req): Json<ProbeTorrentRequest>,
 ) -> Result<Json<ProbeTorrentResponse>, (StatusCode, Json<ErrorBody>)> {
     let api = require_api(&state)?;
-
-    let mut trackers: Vec<String> = DEFAULT_PUBLIC_TRACKERS.iter().map(|s| s.to_string()).collect();
-    if let Some(extra) = req.trackers {
-        for tr in extra {
-            if !trackers.contains(&tr) {
-                trackers.push(tr);
-            }
-        }
-    }
+    let trackers = prepare_effective_trackers(&state, req.trackers).await;
 
     let add = if let Some(ref b64) = req.torrent_base64 {
         let raw = base64::engine::general_purpose::STANDARD
@@ -626,6 +632,7 @@ mod tests {
             token: Some("zreel-secret-token".to_string()),
             port: 19527,
             cache_dir: PathBuf::from("/tmp/zreel-test"),
+            bind_device: None,
             lan_cast: Arc::new(Mutex::new(None)),
         };
         let app = build_router(state);
