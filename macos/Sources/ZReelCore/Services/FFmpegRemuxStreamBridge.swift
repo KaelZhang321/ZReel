@@ -508,4 +508,96 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
         }
         return outURL
     }
+
+    /// Downloads an HLS (`.m3u8`) or HTTP direct stream (e.g., 115 Cloud Drive) to a local `.mp4` file
+    /// using lossless remux (`-c copy -bsf:a aac_adtstoasc -movflags +faststart`, falling back to AAC audio transcode if needed).
+    public static func downloadStreamToMP4(
+        sourceURL: URL,
+        headers: [String: String] = [:],
+        outputURL: URL
+    ) async throws -> Int64 {
+        guard let ffmpegURL = locateFFmpeg() else {
+            throw ZReelError.invalidParameter("未检测到本地或内置 ffmpeg，无法离线下载媒体流")
+        }
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let result = runDownloadSync(
+                    ffmpegURL: ffmpegURL,
+                    sourceURL: sourceURL,
+                    headers: headers,
+                    outputURL: outputURL
+                )
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private static func runDownloadSync(
+        ffmpegURL: URL,
+        sourceURL: URL,
+        headers: [String: String],
+        outputURL: URL
+    ) -> Result<Int64, Error> {
+        let isHLS = sourceURL.absoluteString.lowercased().contains(".m3u8")
+            || sourceURL.absoluteString.lowercased().contains("/hls/proxy")
+
+        func attempt(copyAudio: Bool) -> (status: Int32, stderr: String) {
+            let proc = Process()
+            proc.executableURL = ffmpegURL
+            var args = ["-hide_banner", "-loglevel", "error", "-y"]
+            if !sourceURL.isFileURL && !headers.isEmpty {
+                let blob = headers.map { "\($0.key): \($0.value)" }.joined(separator: "\r\n") + "\r\n"
+                args += ["-headers", blob]
+            }
+            if isHLS {
+                args += ["-allowed_extensions", "ALL", "-protocol_whitelist", "file,http,https,tcp,tls,crypto"]
+            }
+            args += ["-i", sourceURL.isFileURL ? sourceURL.path : sourceURL.absoluteString]
+            if copyAudio {
+                args += ["-c", "copy"]
+                if isHLS {
+                    args += ["-bsf:a", "aac_adtstoasc"]
+                }
+            } else {
+                args += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"]
+            }
+            args += ["-movflags", "+faststart", outputURL.path]
+            proc.arguments = args
+
+            let errPipe = Pipe()
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = errPipe
+
+            let sem = DispatchSemaphore(value: 0)
+            proc.terminationHandler = { _ in sem.signal() }
+            do {
+                try proc.run()
+            } catch {
+                return (-1, error.localizedDescription)
+            }
+            sem.wait()
+            let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return (proc.terminationStatus, errText)
+        }
+
+        var outcome = attempt(copyAudio: true)
+        if outcome.status != 0 {
+            try? FileManager.default.removeItem(at: outputURL)
+            outcome = attempt(copyAudio: false)
+        }
+        guard outcome.status == 0,
+              let size = (try? outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+              size > 1024 else {
+            try? FileManager.default.removeItem(at: outputURL)
+            let msg = outcome.stderr.isEmpty ? "FFmpeg 下载退出码 \(outcome.status)" : String(outcome.stderr.prefix(240))
+            return .failure(ZReelError.networkError("离线保存失败：\(msg)"))
+        }
+        return .success(Int64(size))
+    }
 }

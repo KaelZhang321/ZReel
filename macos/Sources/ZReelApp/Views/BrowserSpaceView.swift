@@ -45,7 +45,8 @@ struct BrowserSpaceView: View {
             VStack(spacing: 0) {
                 modeAndTabHeader(width: w)
 
-                if state.browserSubMode == .webBrowser {
+                switch state.browserSubMode {
+                case .webBrowser:
                     browserTopBar
 
                     HStack(spacing: 0) {
@@ -93,8 +94,12 @@ struct BrowserSpaceView: View {
                                 .frame(width: min(340, max(250, w * 0.29)))
                         }
                     }
-                } else {
+                case .aggregator:
                     AggregatorWorkspaceView(state: state)
+                case .discover:
+                    DiscoverWorkspaceView(state: state)
+                case .iptv:
+                    IPTVWorkspaceView(state: state)
                 }
             }
             .frame(width: w, height: geo.size.height)
@@ -127,12 +132,25 @@ struct BrowserSpaceView: View {
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             .fixedSize()
 
-            if state.browserSubMode == .webBrowser {
+            switch state.browserSubMode {
+            case .webBrowser:
                 Divider().frame(height: 16).overlay(ZReelTheme.hairline)
                 tabStripContent(showQuickBookmarks: width >= 1060)
-            } else {
+            case .aggregator:
                 Spacer()
-                Text("已配置 \(state.feedPlugins.count) 个自定义插件（版权中立，不内置源站）")
+                Text("已配置 \(state.feedPlugins.count) 个源站插件（版权中立 · 支持苹果CMS / LibreTV / Torznab）")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(ZReelTheme.textMuted)
+                    .lineLimit(1)
+            case .discover:
+                Spacer()
+                Text("零 Key 公开热播榜单 · 独立发现视图（不污染个人电影库）")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(ZReelTheme.textMuted)
+                    .lineLimit(1)
+            case .iptv:
+                Spacer()
+                Text("已导入 \(state.iptvChannels.count) 个直播频道 · 支持 M3U / XMLTV EPG")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(ZReelTheme.textMuted)
                     .lineLimit(1)

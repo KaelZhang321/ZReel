@@ -257,22 +257,236 @@ extension AppState {
     }
 
     func runAggregatorSearch() async {
-        guard !feedPlugins.filter(\.isEnabled).isEmpty else {
-            showToast("请先添加并启用至少一个 Torznab / RSS / JSON 聚合源插件")
+        let enabled = feedPlugins.filter(\.isEnabled)
+        guard !enabled.isEmpty else {
+            showToast("请先添加并启用至少一个苹果CMS / Torznab / RSS / JSON 聚合源插件")
             return
         }
+        aggregatorSearchTask?.cancel()
         isSearchingAggregator = true
-        defer { isSearchingAggregator = false }
-        let results = await FeedAggregatorService.search(
-            query: aggregatorQuery,
-            plugins: feedPlugins,
-            sortBy: aggregatorSort
-        )
-        self.aggregatorResults = results
-        showToast(results.isEmpty ? "聚合源未返回匹配结果" : "跨源聚合命中 \(results.count) 条资源")
+        aggregatorResults = []
+        aggregatorSearchStatus = "正在并发检索 \(enabled.count) 个源站..."
+
+        var collected: [AggregatedSearchResult] = []
+        var seenKeys = Set<String>()
+        var completedCount = 0
+
+        for await batch in FeedAggregatorService.streamSearch(query: aggregatorQuery, plugins: enabled) {
+            completedCount += 1
+            pluginLatencyMap[batch.pluginId] = batch.errorMessage == nil ? batch.latencyMs : -1
+            for item in batch.results {
+                let key = item.infoHash ?? item.uri
+                if seenKeys.insert(key).inserted {
+                    collected.append(item)
+                }
+            }
+            self.aggregatorResults = FeedAggregatorService.sortResults(collected, by: aggregatorSort)
+            self.aggregatorSearchStatus = "已完成 \(completedCount)/\(enabled.count) 源 · 命中 \(collected.count) 条（最新：\(batch.pluginName) \(batch.latencyMs)ms）"
+        }
+
+        isSearchingAggregator = false
+        if collected.isEmpty {
+            aggregatorSearchStatus = "检索完成（\(enabled.count) 源均无匹配结果）"
+            showToast("聚合源未返回匹配结果")
+        } else {
+            aggregatorSearchStatus = "跨 \(enabled.count) 源共命中 \(collected.count) 条资源"
+            showToast("跨源聚合命中 \(collected.count) 条资源")
+        }
+    }
+
+    func importFeedSubscription(from input: String) async {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("请输入订阅 JSON 链接或粘贴 LibreTV / TVBox JSON 配置")
+            return
+        }
+        do {
+            let parsed: [FeedPluginConfig]
+            if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+                parsed = FeedAggregatorService.parseSubscriptionJSON(Data(trimmed.utf8))
+                guard !parsed.isEmpty else {
+                    showToast("JSON 文本中未解析到有效点播源（支持 LibreTV api_site / TVBox sites 格式）")
+                    return
+                }
+            } else {
+                parsed = try await FeedAggregatorService.fetchSubscriptionPlugins(from: trimmed)
+            }
+            let existingURLs = Set(feedPlugins.map { $0.endpointURL.lowercased() })
+            var added = 0
+            for plugin in parsed {
+                if !existingURLs.contains(plugin.endpointURL.lowercased()) {
+                    try database?.upsertFeedPlugin(plugin)
+                    added += 1
+                }
+            }
+            reloadLibrary()
+            showToast(added > 0 ? "已导入 \(added) 个点播源（共解析 \(parsed.count) 个）" : "订阅源已全部存在，无需重复导入")
+        } catch {
+            showToast("导入订阅失败：\(error.localizedDescription)")
+        }
+    }
+
+    func testAllFeedPluginsLatency() async {
+        guard !feedPlugins.isEmpty else {
+            showToast("暂无已配置的聚合源插件")
+            return
+        }
+        isProbingPlugins = true
+        defer { isProbingPlugins = false }
+        let plugins = feedPlugins
+        await withTaskGroup(of: (String, Int?).self) { group in
+            for p in plugins {
+                group.addTask {
+                    let ms = await FeedAggregatorService.probeLatencyMs(urlString: p.endpointURL, timeoutSeconds: 4.5)
+                    return (p.id, ms)
+                }
+            }
+            for await (id, ms) in group {
+                pluginLatencyMap[id] = ms ?? -1
+            }
+        }
+        let alive = pluginLatencyMap.values.filter { $0 > 0 }.count
+        showToast("测活完成：\(alive)/\(plugins.count) 个源站在线")
+    }
+
+    func playAggregatedResult(_ item: AggregatedSearchResult) {
+        if item.sourceType == .hlsStream {
+            let mediaId = "vod-\(abs(item.uri.hashValue))"
+            let episodes: [Episode] = item.episodes.enumerated().map { idx, ep in
+                Episode(
+                    id: "\(mediaId)-ep-\(idx + 1)",
+                    mediaId: mediaId,
+                    seasonNumber: 1,
+                    episodeNumber: idx + 1,
+                    title: ep.title,
+                    sourceType: .hlsStream,
+                    uri: ep.url,
+                    fileIndex: idx
+                )
+            }
+            let src = MediaSource(
+                id: "src-hls-\(abs(item.uri.hashValue))",
+                mediaId: mediaId,
+                sourceType: .hlsStream,
+                displayName: "\(item.pluginName) · \(item.remarks.isEmpty ? "HLS 点播" : item.remarks)",
+                uri: item.uri,
+                resolution: item.parsed.resolution,
+                dynamicRange: item.parsed.dynamicRange,
+                videoCodec: "HLS",
+                audioCodec: "AAC",
+                hasZhSub: true,
+                peersCount: episodes.count
+            )
+            let media = MediaItem(
+                id: mediaId,
+                frameCode: "VOD",
+                mediaType: episodes.count > 1 ? .tv : .movie,
+                title: item.parsed.cleanTitle,
+                originalTitle: item.title,
+                releaseYear: item.year ?? 2025,
+                overview: item.remarks.isEmpty ? "来自聚合源：\(item.pluginName)" : "\(item.pluginName) · \(item.remarks)",
+                posterURL: item.posterURL,
+                sources: [src],
+                episodes: episodes
+            )
+            play(media: media, source: src)
+            return
+        }
+
+        if item.uri.lowercased().hasPrefix("magnet:?") {
+            playMagnetURI(item.uri)
+        } else if let url = URL(string: item.uri) {
+            playRemoteTorrentURL(url)
+        }
     }
 
     func collectAggregatedResult(_ item: AggregatedSearchResult) {
+        if item.sourceType == .hlsStream {
+            let mediaId = "vod-\(abs(item.uri.hashValue))"
+            let episodes: [Episode] = item.episodes.enumerated().map { idx, ep in
+                Episode(
+                    id: "\(mediaId)-ep-\(idx + 1)",
+                    mediaId: mediaId,
+                    seasonNumber: 1,
+                    episodeNumber: idx + 1,
+                    title: ep.title,
+                    sourceType: .hlsStream,
+                    uri: ep.url,
+                    fileIndex: idx
+                )
+            }
+            let src = MediaSource(
+                id: "src-hls-\(abs(item.uri.hashValue))",
+                mediaId: mediaId,
+                sourceType: .hlsStream,
+                displayName: "\(item.pluginName) · \(item.remarks.isEmpty ? "HLS 点播" : item.remarks)",
+                uri: item.uri,
+                resolution: item.parsed.resolution,
+                dynamicRange: item.parsed.dynamicRange,
+                videoCodec: "HLS",
+                audioCodec: "AAC",
+                hasZhSub: true,
+                peersCount: episodes.count
+            )
+            // If an existing media item has the same title, attach as an additional playable source for seamless switching!
+            if var existing = mediaItems.first(where: {
+                $0.title.caseInsensitiveCompare(item.parsed.cleanTitle) == .orderedSame
+            }) {
+                var attached = src
+                attached.mediaId = existing.id
+                existing.sources.removeAll { $0.uri == attached.uri }
+                existing.sources.append(attached)
+                if existing.episodes.isEmpty && !episodes.isEmpty {
+                    existing.episodes = episodes.map { ep in
+                        Episode(
+                            id: "\(existing.id)-ep-\(ep.episodeNumber)",
+                            mediaId: existing.id,
+                            seasonNumber: ep.seasonNumber,
+                            episodeNumber: ep.episodeNumber,
+                            title: ep.title,
+                            sourceType: .hlsStream,
+                            uri: ep.uri,
+                            fileIndex: ep.fileIndex
+                        )
+                    }
+                }
+                do {
+                    try database?.upsertMediaItem(existing)
+                    reloadLibrary()
+                    selectedMediaId = existing.id
+                    showToast("已将「\(item.pluginName)」HLS 源附加至片库影片《\(existing.title)》（支持剧场内秒切源）")
+                } catch {
+                    showToast("附加片源失败：\(error.localizedDescription)")
+                }
+                return
+            }
+
+            let media = MediaItem(
+                id: mediaId,
+                frameCode: String(format: "%02dA", mediaItems.count + 1),
+                mediaType: episodes.count > 1 ? .tv : .movie,
+                title: item.parsed.cleanTitle,
+                originalTitle: item.title,
+                releaseYear: item.year ?? 2025,
+                overview: item.remarks.isEmpty ? "来自聚合源：\(item.pluginName)" : "\(item.pluginName) · \(item.remarks)",
+                posterURL: item.posterURL,
+                matchConfidence: 78,
+                sources: [src],
+                episodes: episodes,
+                activity: UserActivity(mediaId: mediaId, isFavorite: false, watchStatus: .wanted)
+            )
+            do {
+                try database?.upsertMediaItem(media)
+                reloadLibrary()
+                selectedMediaId = media.id
+                showToast("已入库《\(media.title)》\(episodes.count > 1 ? "（共 \(episodes.count) 集 HLS）" : "")")
+                Task { await enrichWithIMDb(for: media) }
+            } catch {
+                showToast("入库失败：\(error.localizedDescription)")
+            }
+            return
+        }
+
         let sniffed = SniffedMagnet(
             uri: item.uri,
             rawLabel: item.title,
@@ -281,5 +495,118 @@ extension AppState {
             sourcePageURL: item.pluginName
         )
         collectSniffedMagnet(sniffed)
+    }
+
+    // MARK: - P2: Zero-Key Trending Discover (Douban + Bangumi)
+
+    func loadTrending(category: TrendingCategory? = nil, forceRefresh: Bool = false) async {
+        let target = category ?? trendingCategory
+        trendingCategory = target
+        isLoadingTrending = true
+        trendingErrorMessage = nil
+        defer { isLoadingTrending = false }
+        do {
+            let cards = try await TrendingDiscoverService.shared.fetchTrending(category: target, forceRefresh: forceRefresh)
+            self.trendingCards = cards
+        } catch {
+            self.trendingErrorMessage = error.localizedDescription
+            showToast("加载热播榜单失败：\(error.localizedDescription)")
+        }
+    }
+
+    func searchTrendingInAggregator(_ card: TrendingMediaCard) {
+        aggregatorQuery = card.title
+        browserSubMode = .aggregator
+        activeSpace = .browser
+        Task { await runAggregatorSearch() }
+    }
+
+    // MARK: - P2: IPTV Live TV + XMLTV EPG
+
+    func importIPTV(from input: String) async {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("请输入 M3U 订阅链接或粘贴 #EXTM3U 文本")
+            return
+        }
+        isLoadingIPTV = true
+        defer { isLoadingIPTV = false }
+        do {
+            let channels: [IPTVChannel]
+            if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+                channels = try await IPTVService.fetchM3UChannels(from: trimmed)
+            } else {
+                channels = IPTVService.parseM3U(trimmed)
+                guard !channels.isEmpty else {
+                    showToast("文本中未解析到有效直播频道（需包含 #EXTINF 与流地址）")
+                    return
+                }
+            }
+            try database?.upsertIPTVChannels(channels)
+            self.iptvChannels = (try? database?.fetchIPTVChannels()) ?? channels
+            showToast("已导入 \(channels.count) 个 IPTV 直播频道")
+        } catch {
+            showToast("导入 IPTV 失败：\(error.localizedDescription)")
+        }
+    }
+
+    func loadIPTVEPG(from urlString: String? = nil) async {
+        let target = (urlString ?? iptvEPGURL).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            showToast("请先填写 XMLTV EPG 节目单链接")
+            return
+        }
+        iptvEPGURL = target
+        isLoadingEPG = true
+        defer { isLoadingEPG = false }
+        do {
+            let map = try await IPTVService.fetchXMLTV(from: target)
+            self.iptvEPGMap = map
+            showToast("EPG 节目单已同步（覆盖 \(map.count) 个频道键）")
+        } catch {
+            showToast("加载 EPG 失败：\(error.localizedDescription)")
+        }
+    }
+
+    func toggleIPTVFavorite(_ channel: IPTVChannel) {
+        let next = !channel.isFavorite
+        try? database?.setIPTVChannelFavorite(id: channel.id, isFavorite: next)
+        self.iptvChannels = (try? database?.fetchIPTVChannels()) ?? iptvChannels
+    }
+
+    func clearAllIPTVChannels() {
+        try? database?.clearIPTVChannels()
+        self.iptvChannels = []
+        showToast("已清空全部 IPTV 频道")
+    }
+
+    func playIPTVChannel(_ channel: IPTVChannel) {
+        let mediaId = "iptv-\(abs(channel.streamURL.hashValue))"
+        let src = MediaSource(
+            id: "src-iptv-\(abs(channel.streamURL.hashValue))",
+            mediaId: mediaId,
+            sourceType: .hlsStream,
+            displayName: "IPTV 直播 · \(channel.groupTitle)",
+            uri: channel.streamURL,
+            resolution: "LIVE",
+            dynamicRange: "SDR",
+            videoCodec: "HLS",
+            audioCodec: "AAC",
+            hasZhSub: false
+        )
+        let epg = IPTVService.currentAndNextProgram(for: channel, in: iptvEPGMap)
+        let overview = epg.current.map { "正在播出：\($0.title)" } ?? "IPTV 实时直播频道 · \(channel.groupTitle)"
+        let media = MediaItem(
+            id: mediaId,
+            frameCode: "TV",
+            mediaType: .tv,
+            title: channel.name,
+            originalTitle: channel.groupTitle,
+            releaseYear: Calendar.current.component(.year, from: Date()),
+            overview: overview,
+            posterURL: channel.logoURL,
+            sources: [src]
+        )
+        play(media: media, source: src)
     }
 }

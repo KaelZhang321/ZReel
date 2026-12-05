@@ -2,6 +2,7 @@ mod auth;
 mod cache;
 mod cast;
 mod dns;
+mod hls_proxy;
 mod models;
 mod routes;
 mod streaming;

@@ -26,6 +26,7 @@ use crate::cache::{
 use crate::cast::{
     handle_cast_grant, handle_cast_grant_file, handle_cast_revoke, ActiveLanCast,
 };
+use crate::hls_proxy::handle_hls_proxy;
 use crate::models::{
     AddTorrentRequest, CachePruneRequest, CachePruneResponse, CacheStatsResponse, DeleteQuery,
     EngineTorrentFile, EngineTorrentResponse, ErrorBody, HealthResponse, ProbeTorrentRequest,
@@ -213,6 +214,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/cast/grant", post(handle_cast_grant))
         .route("/api/v1/cast/grant-file", post(handle_cast_grant_file))
         .route("/api/v1/cast/revoke", delete(handle_cast_revoke))
+        .route("/api/v1/hls/proxy", get(handle_hls_proxy))
         .route(
             "/stream/{id_or_hash}/{file_id}",
             get(handle_stream_file).head(handle_stream_file),

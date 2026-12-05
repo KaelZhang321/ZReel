@@ -3790,6 +3790,7 @@ dependencies = [
  "http",
  "libc",
  "librqbit",
+ "reqwest",
  "serde",
  "serde_json",
  "socket2",
@@ -3799,4 +3800,5 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]

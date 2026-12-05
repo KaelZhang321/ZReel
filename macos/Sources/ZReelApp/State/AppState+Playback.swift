@@ -12,6 +12,41 @@ extension AppState {
                 self.isPlaying = snap.isPlaying
                 if snap.duration > 0 {
                     self.playbackProgressRatio = min(1.0, max(0.0, snap.currentTime / snap.duration))
+
+                    // Seamless source-switch timestamp preservation
+                    if let targetSeek = self.pendingSeekAfterLoadSeconds, !snap.isBuffering {
+                        self.pendingSeekAfterLoadSeconds = nil
+                        if targetSeek > 2 && targetSeek < snap.duration - 2 {
+                            self.playerEngine.seek(to: targetSeek)
+                            self.showToast("已无损切换片源并续播至 \(Self.formatClock(targetSeek))")
+                        }
+                    }
+
+                    // Per-media Skip Intro / Skip Outro enforcement
+                    if let policy = self.activeSkipPolicy {
+                        if policy.skipIntroSeconds >= 3,
+                           !self.hasAppliedIntroSkipForCurrentItem,
+                           snap.duration > policy.skipIntroSeconds + 15,
+                           snap.currentTime >= 0.3,
+                           snap.currentTime < policy.skipIntroSeconds - 1.5 {
+                            self.hasAppliedIntroSkipForCurrentItem = true
+                            self.playerEngine.seek(to: policy.skipIntroSeconds)
+                            self.showToast("已自动跳过片头（\(Int(policy.skipIntroSeconds)) 秒）")
+                        }
+                        if policy.skipOutroSeconds >= 5,
+                           !self.hasTriggeredOutroSkipForCurrentItem,
+                           snap.duration > 90,
+                           snap.currentTime > 30,
+                           (snap.duration - snap.currentTime) <= policy.skipOutroSeconds {
+                            self.hasTriggeredOutroSkipForCurrentItem = true
+                            if self.autoPlayNextEpisode,
+                               let current = self.activeEpisode,
+                               let next = EpisodeOrderingService.nextEpisode(after: current, in: self.activeEpisodeList) {
+                                self.showToast("跳过片尾，自动连播：\(next.codeLabel)")
+                                self.playEpisode(next)
+                            }
+                        }
+                    }
                 }
                 if abs(snap.currentTime - self.lastSavedProgressTime) >= 5.0, snap.currentTime > 3 {
                     self.persistPlaybackProgress(currentTime: snap.currentTime, duration: snap.duration)
@@ -148,7 +183,7 @@ extension AppState {
     // MARK: - Playback & Episodes
 
     /// Picks the fastest available source automatically:
-    /// 1. Available local file -> 2. 115 Cloud Drive stream -> 3. Torrent -> 4. Magnet P2P
+    /// 1. Available local file -> 2. 115 Cloud Drive stream -> 3. HLS VOD stream -> 4. Torrent -> 5. Magnet P2P
     func preferredSource(for media: MediaItem) -> MediaSource? {
         if let local = media.sources.first(where: {
             $0.sourceType == .localFile && FileManager.default.fileExists(atPath: $0.uri)
@@ -157,6 +192,9 @@ extension AppState {
         }
         if let cloud115 = media.sources.first(where: { $0.sourceType == .cloud115 }) {
             return cloud115
+        }
+        if let hls = media.sources.first(where: { $0.sourceType == .hlsStream }) {
+            return hls
         }
         if let torrent = media.sources.first(where: { $0.sourceType == .torrent }) {
             return torrent
@@ -181,12 +219,15 @@ extension AppState {
         activeEpisodeList = media.episodes
         activeEpisode = media.episodes.first
         onlineSubtitles = []
+        activeSkipPolicy = (try? database?.fetchSkipPolicy(mediaId: media.id)) ?? MediaSkipPolicy(mediaId: media.id)
+        hasAppliedIntroSkipForCurrentItem = false
+        hasTriggeredOutroSkipForCurrentItem = false
         activeSpace = .theater
 
         guard let targetSource else {
             isPreparingStream = false
             streamLoadingStageText = ""
-            streamLoadErrorMessage = "该影片暂无可播放片源，请先添加本地文件、磁力链接或 115 链接。"
+            streamLoadErrorMessage = "该影片暂无可播放片源，请先添加本地文件、磁力链接、HLS 点播源或 115 链接。"
             showToast("该影片暂无可播放片源")
             return
         }
@@ -201,9 +242,11 @@ extension AppState {
                 return
             }
             playerEngine.load(url: fileURL)
-            let savedPos = (try? database?.fetchSourceProgress(sourceId: targetSource.id))?.positionSeconds
+            let savedPos = pendingSeekAfterLoadSeconds
+                ?? (try? database?.fetchSourceProgress(sourceId: targetSource.id))?.positionSeconds
                 ?? media.activity.progressSeconds
             if savedPos > 10 {
+                pendingSeekAfterLoadSeconds = nil
                 playerEngine.seek(to: savedPos)
             }
             markWatchingIfNeeded(media)
@@ -213,6 +256,14 @@ extension AppState {
             streamLoadingStageText = "正在解析 115 云端高清播放流..."
             playbackLaunchTask = Task {
                 await startCloud115Playback(media: media, source: targetSource)
+            }
+        } else if targetSource.sourceType == .hlsStream {
+            isPreparingStream = true
+            streamLoadingStageText = hlsAdFilterEnabled
+                ? "正在通过 Rust HLS 代理净化 M3U8 切片广告..."
+                : "正在加载 HLS 高清点播流..."
+            playbackLaunchTask = Task {
+                await startHLSStreamPlayback(media: media, source: targetSource, streamURI: targetSource.uri)
             }
         } else {
             isPreparingStream = true
@@ -234,6 +285,47 @@ extension AppState {
         }
     }
 
+    func startHLSStreamPlayback(media: MediaItem, source: MediaSource, streamURI: String) async {
+        guard let upstreamURL = URL(string: streamURI.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = upstreamURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            isPreparingStream = false
+            streamLoadingStageText = ""
+            streamLoadErrorMessage = "无效的 HLS / 直播流地址：\(streamURI)"
+            showToast("无效的流媒体地址")
+            return
+        }
+
+        let isPlaylist = streamURI.lowercased().contains(".m3u8")
+        if isPlaylist && hlsAdFilterEnabled && !engineConnected {
+            await bootSidecarAndStartPolling()
+        }
+        guard !Task.isCancelled else { return }
+
+        let finalURL: URL
+        if isPlaylist && hlsAdFilterEnabled && engineConnected {
+            finalURL = sidecarClient.hlsProxyURL(for: upstreamURL, adFilter: true)
+        } else {
+            finalURL = upstreamURL
+        }
+
+        isPreparingStream = false
+        streamLoadingStageText = ""
+        streamLoadErrorMessage = nil
+
+        if pendingSeekAfterLoadSeconds == nil,
+           let saved = (try? database?.fetchSourceProgress(sourceId: source.id))?.positionSeconds,
+           saved > 10 {
+            pendingSeekAfterLoadSeconds = saved
+        }
+
+        playerEngine.load(url: finalURL)
+        markWatchingIfNeeded(media)
+        showToast(isPlaylist && hlsAdFilterEnabled && engineConnected
+            ? "HLS 净化代理起播：\(media.title)"
+            : "正在播放流媒体：\(media.title)")
+    }
+
     func retryActivePlayback() {
         guard let media = activePlayingMedia else { return }
         play(media: media, source: activePlayingSource)
@@ -241,6 +333,8 @@ extension AppState {
 
     func playEpisode(_ episode: Episode) {
         activeEpisode = episode
+        hasAppliedIntroSkipForCurrentItem = false
+        hasTriggeredOutroSkipForCurrentItem = false
         activeSpace = .theater
 
         if episode.sourceType == .localFile {
@@ -251,6 +345,15 @@ extension AppState {
             }
             playerEngine.load(url: url)
             showToast("正在播放 \(episode.codeLabel)：\(episode.title)")
+        } else if episode.sourceType == .hlsStream {
+            if let media = activePlayingMedia, let src = activePlayingSource {
+                playbackLaunchTask?.cancel()
+                isPreparingStream = true
+                streamLoadingStageText = "正在切换剧集 \(episode.codeLabel)（\(episode.title)）..."
+                playbackLaunchTask = Task {
+                    await startHLSStreamPlayback(media: media, source: src, streamURI: episode.uri)
+                }
+            }
         } else if let hash = episode.infoHash {
             let streamURL = sidecarClient.streamURL(infoHash: hash, fileIndex: episode.fileIndex)
             var headers: [String: String] = [:]
@@ -260,6 +363,181 @@ extension AppState {
             playerEngine.load(url: streamURL, headers: headers)
             showToast("librqbit 切换剧集：\(episode.codeLabel)")
         }
+    }
+
+    // MARK: - P1: Seamless Source Switch, Skip Policy, Offline MP4 Archive & Watch History
+
+    func switchTheaterSource(to source: MediaSource) {
+        guard let media = activePlayingMedia else { return }
+        let preservedTime = playerSnapshot.currentTime
+        if preservedTime > 3 {
+            pendingSeekAfterLoadSeconds = preservedTime
+        }
+        play(media: media, source: source)
+    }
+
+    func probeActiveMediaSourcesLatency() async {
+        guard let media = activePlayingMedia else { return }
+        isProbingSourceLatencies = true
+        defer { isProbingSourceLatencies = false }
+        let sources = media.sources
+        await withTaskGroup(of: (String, Int?).self) { group in
+            for src in sources {
+                group.addTask {
+                    switch src.sourceType {
+                    case .localFile:
+                        let ok = FileManager.default.fileExists(atPath: src.uri)
+                        return (src.id, ok ? 1 : -1)
+                    case .hlsStream, .cloud115:
+                        if src.uri.lowercased().hasPrefix("http") {
+                            let ms = await FeedAggregatorService.probeLatencyMs(urlString: src.uri, timeoutSeconds: 4.0)
+                            return (src.id, ms ?? -1)
+                        }
+                        return (src.id, 120)
+                    case .torrent, .magnet:
+                        return (src.id, nil)
+                    }
+                }
+            }
+            for await (id, ms) in group {
+                if let ms {
+                    activeSourceLatencies[id] = ms
+                }
+            }
+        }
+    }
+
+    func saveSkipPolicy(introSeconds: Double, outroSeconds: Double) {
+        guard let media = activePlayingMedia else { return }
+        let policy = MediaSkipPolicy(
+            mediaId: media.id,
+            skipIntroSeconds: max(0, introSeconds),
+            skipOutroSeconds: max(0, outroSeconds)
+        )
+        activeSkipPolicy = policy
+        try? database?.upsertSkipPolicy(policy)
+        showToast("已保存跳过策略：片头 \(Int(policy.skipIntroSeconds))s / 片尾 \(Int(policy.skipOutroSeconds))s")
+    }
+
+    func downloadActiveStreamToLocalLibrary() async {
+        guard let media = activePlayingMedia, let src = activePlayingSource else {
+            showToast("当前没有可离线下载的媒体流")
+            return
+        }
+        guard src.sourceType == .hlsStream || src.sourceType == .cloud115 else {
+            showToast("磁力流请使用「保留到本地片库」按钮")
+            return
+        }
+        let targetURL: URL?
+        var headers: [String: String] = [:]
+        if src.sourceType == .cloud115 {
+            targetURL = activeCloud115StreamURL ?? URL(string: src.uri)
+            if !cloud115UserAgent.isEmpty {
+                headers["User-Agent"] = cloud115UserAgent
+            }
+            if !cloud115Cookie.isEmpty {
+                headers["Cookie"] = cloud115Cookie
+            }
+        } else {
+            let epURI = activeEpisode?.uri ?? src.uri
+            if let upstream = URL(string: epURI) {
+                targetURL = (hlsAdFilterEnabled && engineConnected && epURI.lowercased().contains(".m3u8"))
+                    ? sidecarClient.hlsProxyURL(for: upstream, adFilter: true)
+                    : upstream
+            } else {
+                targetURL = nil
+            }
+        }
+
+        guard let streamURL = targetURL else {
+            showToast("无法获取当前流的下载地址")
+            return
+        }
+
+        isDownloadingEpisode = true
+        episodeDownloadStatusText = "FFmpeg 正在无损封装 MP4..."
+        defer {
+            isDownloadingEpisode = false
+            episodeDownloadStatusText = ""
+        }
+
+        let safeTitle = media.title
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let epTag = activeEpisode.map { "_\($0.codeLabel)" } ?? ""
+        let outDir = URL(fileURLWithPath: permanentSaveDir, isDirectory: true)
+        let outURL = outDir.appendingPathComponent("\(safeTitle)\(epTag).mp4")
+
+        do {
+            let savedBytes = try await FFmpegRemuxStreamBridge.downloadStreamToMP4(
+                sourceURL: streamURL,
+                headers: headers,
+                outputURL: outURL
+            )
+            let localSrc = MediaSource(
+                id: "offline-mp4-\(abs(outURL.path.hashValue))",
+                mediaId: media.id,
+                sourceType: .localFile,
+                displayName: "离线 MP4 归档\(epTag.isEmpty ? "" : " · \(activeEpisode?.codeLabel ?? "")")",
+                uri: outURL.path,
+                fileSize: savedBytes,
+                resolution: src.resolution,
+                dynamicRange: src.dynamicRange,
+                videoCodec: "H.264/HEVC",
+                audioCodec: "AAC",
+                hasZhSub: src.hasZhSub,
+                isAvailable: true
+            )
+            if var existing = mediaItems.first(where: { $0.id == media.id }) {
+                existing.sources.removeAll { $0.id == localSrc.id }
+                existing.sources.insert(localSrc, at: 0)
+                try database?.upsertMediaItem(existing)
+                activePlayingMedia = existing
+            } else {
+                var newMedia = media
+                newMedia.sources.insert(localSrc, at: 0)
+                try database?.upsertMediaItem(newMedia)
+                activePlayingMedia = newMedia
+            }
+            reloadLibrary()
+            showToast("离线 MP4 已归档：\(outURL.lastPathComponent)（\(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))）")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func refreshWatchHistory() {
+        watchHistory = (try? database?.fetchWatchHistory(limit: 40)) ?? []
+    }
+
+    func resumeWatchHistoryEntry(_ entry: WatchHistoryEntry) {
+        showingWatchHistorySheet = false
+        guard let media = mediaItems.first(where: { $0.id == entry.mediaId }) else {
+            showToast("该影片已从片库移除")
+            return
+        }
+        let targetSource = media.sources.first(where: { $0.id == entry.sourceId }) ?? preferredSource(for: media)
+        if entry.positionSeconds > 5 {
+            pendingSeekAfterLoadSeconds = entry.positionSeconds
+        }
+        selectedMediaId = media.id
+        play(media: media, source: targetSource)
+    }
+
+    func deleteWatchHistoryEntry(_ entry: WatchHistoryEntry) {
+        try? database?.deleteWatchHistoryEntry(sourceId: entry.sourceId)
+        refreshWatchHistory()
+    }
+
+    func clearAllWatchHistory() {
+        try? database?.clearWatchHistory()
+        watchHistory = []
+        showToast("已清空全部观影记录")
+    }
+
+    private static func formatClock(_ sec: Double) -> String {
+        let total = max(0, Int(sec))
+        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
     }
 
     func cancelActiveMagnetLaunch() {

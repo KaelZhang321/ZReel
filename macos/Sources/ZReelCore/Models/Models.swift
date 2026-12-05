@@ -32,6 +32,7 @@ public enum SourceType: String, Codable, CaseIterable, Sendable {
     case magnet
     case torrent
     case cloud115 = "cloud_115"
+    case hlsStream = "hls_stream"
 }
 
 public enum WatchStatus: String, Codable, CaseIterable, Sendable {
@@ -424,6 +425,7 @@ public struct Episode: Identifiable, Hashable, Codable, Sendable {
 }
 
 public enum FeedPluginKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case appleCMS = "苹果CMS v10 (点播)"
     case torznab = "Torznab (Jackett/Prowlarr)"
     case rss = "RSS 订阅"
     case json = "自定义 JSON"
@@ -629,5 +631,148 @@ public struct MediaChapter: Identifiable, Equatable, Hashable, Sendable {
         self.title = title
         self.startTime = startTime
         self.endTime = endTime
+    }
+}
+
+public struct VodEpisodeLink: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { "\(index)-\(url)" }
+    public let index: Int
+    public let title: String
+    public let url: String
+
+    public init(index: Int, title: String, url: String) {
+        self.index = index
+        self.title = title
+        self.url = url
+    }
+}
+
+public struct MediaSkipPolicy: Equatable, Hashable, Codable, Sendable {
+    public var mediaId: String
+    public var skipIntroSeconds: Double
+    public var skipOutroSeconds: Double
+
+    public init(mediaId: String, skipIntroSeconds: Double = 0, skipOutroSeconds: Double = 0) {
+        self.mediaId = mediaId
+        self.skipIntroSeconds = skipIntroSeconds
+        self.skipOutroSeconds = skipOutroSeconds
+    }
+}
+
+public struct WatchHistoryEntry: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { "\(mediaId)_\(sourceId)" }
+    public var mediaId: String
+    public var title: String
+    public var posterURL: String?
+    public var sourceId: String
+    public var sourceLabel: String
+    public var sourceType: SourceType
+    public var episodeCode: String?
+    public var positionSeconds: Double
+    public var durationSeconds: Double
+    public var updatedAt: String
+
+    public var progressRatio: Double {
+        guard durationSeconds > 0 else { return 0 }
+        return min(1.0, max(0.0, positionSeconds / durationSeconds))
+    }
+
+    public init(
+        mediaId: String,
+        title: String,
+        posterURL: String? = nil,
+        sourceId: String,
+        sourceLabel: String,
+        sourceType: SourceType,
+        episodeCode: String? = nil,
+        positionSeconds: Double,
+        durationSeconds: Double,
+        updatedAt: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.mediaId = mediaId
+        self.title = title
+        self.posterURL = posterURL
+        self.sourceId = sourceId
+        self.sourceLabel = sourceLabel
+        self.sourceType = sourceType
+        self.episodeCode = episodeCode
+        self.positionSeconds = positionSeconds
+        self.durationSeconds = durationSeconds
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct TrendingMediaCard: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public let title: String
+    public let originalTitle: String
+    public let year: Int?
+    public let score: Double?
+    public let posterURL: String?
+    public let sourceBadge: String
+    public let mediaType: MediaType
+    public let summary: String
+
+    public init(
+        id: String,
+        title: String,
+        originalTitle: String = "",
+        year: Int? = nil,
+        score: Double? = nil,
+        posterURL: String? = nil,
+        sourceBadge: String,
+        mediaType: MediaType = .movie,
+        summary: String = ""
+    ) {
+        self.id = id
+        self.title = title
+        self.originalTitle = originalTitle
+        self.year = year
+        self.score = score
+        self.posterURL = posterURL
+        self.sourceBadge = sourceBadge
+        self.mediaType = mediaType
+        self.summary = summary
+    }
+}
+
+public struct IPTVChannel: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { "\(tvgId.isEmpty ? name : tvgId)|\(streamURL)" }
+    public let name: String
+    public let groupTitle: String
+    public let logoURL: String?
+    public let tvgId: String
+    public let streamURL: String
+    public var isFavorite: Bool
+
+    public init(
+        name: String,
+        groupTitle: String = "未分组",
+        logoURL: String? = nil,
+        tvgId: String = "",
+        streamURL: String,
+        isFavorite: Bool = false
+    ) {
+        self.name = name
+        self.groupTitle = groupTitle
+        self.logoURL = logoURL
+        self.tvgId = tvgId
+        self.streamURL = streamURL
+        self.isFavorite = isFavorite
+    }
+}
+
+public struct EPGProgram: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { "\(channelId)-\(startTimestamp)" }
+    public let channelId: String
+    public let title: String
+    public let startTimestamp: TimeInterval
+    public let endTimestamp: TimeInterval
+
+    public init(channelId: String, title: String, startTimestamp: TimeInterval, endTimestamp: TimeInterval) {
+        self.channelId = channelId
+        self.title = title
+        self.startTimestamp = startTimestamp
+        self.endTimestamp = endTimestamp
     }
 }

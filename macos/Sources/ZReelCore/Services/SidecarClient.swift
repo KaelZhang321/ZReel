@@ -233,6 +233,31 @@ public struct SidecarClient: Sendable {
         return components.url!
     }
 
+    /// Builds a localhost Rust HLS M3U8 ad-stripping & header-injecting proxy URL for AVPlayer.
+    public func hlsProxyURL(
+        for upstreamURL: URL,
+        adFilter: Bool = true,
+        referer: String? = nil,
+        userAgent: String? = nil
+    ) -> URL {
+        var components = URLComponents(url: baseURL.appendingPathComponent("api/v1/hls/proxy"), resolvingAgainstBaseURL: false)!
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "url", value: upstreamURL.absoluteString),
+            URLQueryItem(name: "ad_filter", value: adFilter ? "true" : "false")
+        ]
+        if let referer, !referer.isEmpty {
+            items.append(URLQueryItem(name: "referer", value: referer))
+        }
+        if let userAgent, !userAgent.isEmpty {
+            items.append(URLQueryItem(name: "ua", value: userAgent))
+        }
+        if !bearerToken.isEmpty {
+            items.append(URLQueryItem(name: "token", value: bearerToken))
+        }
+        components.queryItems = items
+        return components.url ?? upstreamURL
+    }
+
     public func checkHealth() async throws -> EngineHealth {
         var req = URLRequest(url: baseURL.appendingPathComponent("health"))
         req.timeoutInterval = 2.5

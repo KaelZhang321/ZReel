@@ -11,6 +11,12 @@ public struct AggregatedSearchResult: Identifiable, Hashable, Sendable {
     public let peers: Int
     public let publishedDate: String
     public let parsed: ParsedMediaFilename
+    public let sourceType: SourceType
+    public let posterURL: String?
+    public let year: Int?
+    public let remarks: String
+    public let episodes: [VodEpisodeLink]
+    public let latencyMs: Int?
 
     public init(
         pluginName: String,
@@ -19,7 +25,13 @@ public struct AggregatedSearchResult: Identifiable, Hashable, Sendable {
         sizeBytes: Int64 = 0,
         seeders: Int = 0,
         peers: Int = 0,
-        publishedDate: String = ""
+        publishedDate: String = "",
+        sourceType: SourceType = .magnet,
+        posterURL: String? = nil,
+        year: Int? = nil,
+        remarks: String = "",
+        episodes: [VodEpisodeLink] = [],
+        latencyMs: Int? = nil
     ) {
         let hash = MediaFilenameParser.extractInfoHash(from: uri)
         self.id = "\(pluginName)-\(hash ?? uri)"
@@ -32,10 +44,41 @@ public struct AggregatedSearchResult: Identifiable, Hashable, Sendable {
         self.peers = peers
         self.publishedDate = publishedDate
         self.parsed = MediaFilenameParser.parse(title)
+        self.sourceType = sourceType
+        self.posterURL = posterURL
+        self.year = year ?? self.parsed.releaseYear
+        self.remarks = remarks
+        self.episodes = episodes
+        self.latencyMs = latencyMs
     }
 
     public var formattedSize: String {
-        sizeBytes > 0 ? ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file) : "未知体积"
+        if sourceType == .hlsStream {
+            return episodes.count > 1 ? "共 \(episodes.count) 集 · HLS" : (remarks.isEmpty ? "HLS 点播" : remarks)
+        }
+        return sizeBytes > 0 ? ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file) : "未知体积"
+    }
+}
+
+public struct StreamingSearchBatch: Sendable {
+    public let pluginId: String
+    public let pluginName: String
+    public let latencyMs: Int
+    public let results: [AggregatedSearchResult]
+    public let errorMessage: String?
+
+    public init(
+        pluginId: String,
+        pluginName: String,
+        latencyMs: Int,
+        results: [AggregatedSearchResult],
+        errorMessage: String? = nil
+    ) {
+        self.pluginId = pluginId
+        self.pluginName = pluginName
+        self.latencyMs = latencyMs
+        self.results = results
+        self.errorMessage = errorMessage
     }
 }
 
@@ -47,42 +90,119 @@ public enum AggregatorSortOrder: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
-/// Copyright-neutral Torznab (Jackett / Prowlarr), RSS, and Custom JSON aggregator.
-/// Ships with zero built-in piracy endpoints; users explicitly configure their own plugins.
+/// Copyright-neutral Apple CMS v10 (HLS VOD), Torznab (Jackett / Prowlarr), RSS, and Custom JSON aggregator.
+/// Ships with zero built-in piracy endpoints; users explicitly configure or import their own plugins.
 public enum FeedAggregatorService {
+    /// Streams results source-by-source as each plugin responds (fast sources render immediately).
+    public static func streamSearch(
+        query: String,
+        plugins: [FeedPluginConfig]
+    ) -> AsyncStream<StreamingSearchBatch> {
+        let enabled = plugins.filter(\.isEnabled)
+        return AsyncStream { continuation in
+            let task = Task {
+                await withTaskGroup(of: StreamingSearchBatch.self) { group in
+                    for plugin in enabled {
+                        group.addTask {
+                            let start = Date()
+                            do {
+                                let raw = try await querySinglePlugin(plugin, query: query)
+                                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                                let tagged = raw.map { r in
+                                    AggregatedSearchResult(
+                                        pluginName: r.pluginName,
+                                        title: r.title,
+                                        uri: r.uri,
+                                        sizeBytes: r.sizeBytes,
+                                        seeders: r.seeders,
+                                        peers: r.peers,
+                                        publishedDate: r.publishedDate,
+                                        sourceType: r.sourceType,
+                                        posterURL: r.posterURL,
+                                        year: r.year,
+                                        remarks: r.remarks,
+                                        episodes: r.episodes,
+                                        latencyMs: ms
+                                    )
+                                }
+                                return StreamingSearchBatch(
+                                    pluginId: plugin.id,
+                                    pluginName: plugin.name,
+                                    latencyMs: ms,
+                                    results: tagged
+                                )
+                            } catch {
+                                let ms = max(1, Int(Date().timeIntervalSince(start) * 1000))
+                                ZReelLogger.sync.warning("Feed plugin \(plugin.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                                return StreamingSearchBatch(
+                                    pluginId: plugin.id,
+                                    pluginName: plugin.name,
+                                    latencyMs: ms,
+                                    results: [],
+                                    errorMessage: error.localizedDescription
+                                )
+                            }
+                        }
+                    }
+                    for await batch in group {
+                        if Task.isCancelled { break }
+                        continuation.yield(batch)
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
     public static func search(
         query: String,
         plugins: [FeedPluginConfig],
         sortBy: AggregatorSortOrder = .seeders
     ) async -> [AggregatedSearchResult] {
-        let enabled = plugins.filter(\.isEnabled)
-        guard !enabled.isEmpty else { return [] }
-
         var allResults: [AggregatedSearchResult] = []
-        await withTaskGroup(of: [AggregatedSearchResult].self) { group in
-            for plugin in enabled {
-                group.addTask {
-                    do {
-                        return try await querySinglePlugin(plugin, query: query)
-                    } catch {
-                        ZReelLogger.sync.warning("Feed plugin \(plugin.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                        return []
-                    }
-                }
-            }
-            for await batch in group {
-                allResults.append(contentsOf: batch)
-            }
+        for await batch in streamSearch(query: query, plugins: plugins) {
+            allResults.append(contentsOf: batch.results)
         }
-
         return sortResults(deduplicate(allResults), by: sortBy)
+    }
+
+    /// Probes latency (ms) of an HTTP/HTTPS stream or API endpoint for source health checks & in-theater switching.
+    public static func probeLatencyMs(urlString: String, timeoutSeconds: Double = 4.0) async -> Int? {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = timeoutSeconds
+        req.setValue("ZReel/1.6", forHTTPHeaderField: "User-Agent")
+        let start = Date()
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...405).contains(http.statusCode) {
+            return max(1, Int(Date().timeIntervalSince(start) * 1000))
+        }
+        // Fallback lightweight GET Range 0-0 for servers disallowing HEAD
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let start2 = Date()
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...399).contains(http.statusCode) {
+            return max(1, Int(Date().timeIntervalSince(start2) * 1000))
+        }
+        return nil
     }
 
     public static func querySinglePlugin(_ plugin: FeedPluginConfig, query: String) async throws -> [AggregatedSearchResult] {
         let url = try buildRequestURL(for: plugin, query: query)
         var req = URLRequest(url: url)
-        req.timeoutInterval = 12.0
-        req.setValue("ZReel/1.5", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10.0
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
 
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -90,6 +210,8 @@ public enum FeedAggregatorService {
         }
 
         switch plugin.kind {
+        case .appleCMS:
+            return try parseAppleCMSJSON(data: data, pluginName: plugin.name)
         case .torznab, .rss:
             let items = parseTorznabOrRSS(data: data, pluginName: plugin.name)
             if plugin.kind == .rss && !query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -108,6 +230,15 @@ public enum FeedAggregatorService {
         }
 
         switch plugin.kind {
+        case .appleCMS:
+            var items = components.queryItems ?? []
+            items.removeAll { $0.name == "ac" || $0.name == "wd" }
+            items.append(URLQueryItem(name: "ac", value: "videolist"))
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty {
+                items.append(URLQueryItem(name: "wd", value: q))
+            }
+            components.queryItems = items
         case .torznab:
             var items = components.queryItems ?? []
             items.append(URLQueryItem(name: "t", value: "search"))
@@ -197,6 +328,156 @@ public enum FeedAggregatorService {
                 publishedDate: e.pubDate ?? ""
             )
         }
+    }
+
+    /// Parses standard Apple CMS v10 JSON (`?ac=videolist&wd=...`) responses and extracts multi-episode `.m3u8` lists.
+    public static func parseAppleCMSJSON(data: Data, pluginName: String) throws -> [AggregatedSearchResult] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = obj["list"] as? [[String: Any]] else {
+            return []
+        }
+
+        return list.compactMap { item -> AggregatedSearchResult? in
+            let title = ((item["vod_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { return nil }
+
+            let playFrom = (item["vod_play_from"] as? String) ?? ""
+            let playURLRaw = (item["vod_play_url"] as? String) ?? ""
+            let episodes = parseAppleCMSEpisodes(playFrom: playFrom, playURL: playURLRaw)
+            guard let firstEp = episodes.first else { return nil }
+
+            let remarks = (item["vod_remarks"] as? String) ?? ""
+            let poster = (item["vod_pic"] as? String).flatMap { $0.hasPrefix("http") ? $0 : nil }
+            let yearStr = (item["vod_year"] as? String) ?? (item["vod_year"] as? Int).map(String.init) ?? ""
+            let year = Int(yearStr.prefix(4))
+            let pubDate = (item["vod_time"] as? String) ?? ""
+
+            return AggregatedSearchResult(
+                pluginName: pluginName,
+                title: remarks.isEmpty ? title : "\(title) · \(remarks)",
+                uri: firstEp.url,
+                sizeBytes: 0,
+                seeders: 999,
+                peers: episodes.count,
+                publishedDate: pubDate,
+                sourceType: .hlsStream,
+                posterURL: poster,
+                year: year,
+                remarks: remarks,
+                episodes: episodes
+            )
+        }
+    }
+
+    /// Parses Apple CMS `vod_play_from` + `vod_play_url` (`$$$` separates sources, `#` separates episodes, `$` separates title/url).
+    /// Prioritizes `.m3u8` HLS groups over web-player iframe groups.
+    public static func parseAppleCMSEpisodes(playFrom: String, playURL: String) -> [VodEpisodeLink] {
+        let fromGroups = playFrom.components(separatedBy: "$$$")
+        let urlGroups = playURL.components(separatedBy: "$$$")
+        var bestGroupEpisodes: [VodEpisodeLink] = []
+        var bestIsM3U8 = false
+
+        for (groupIdx, rawGroup) in urlGroups.enumerated() {
+            let groupTag = groupIdx < fromGroups.count ? fromGroups[groupIdx].lowercased() : ""
+            var parsedEps: [VodEpisodeLink] = []
+            let entries = rawGroup.components(separatedBy: "#")
+            for (epIdx, entry) in entries.enumerated() {
+                let cleaned = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleaned.isEmpty else { continue }
+                let parts = cleaned.components(separatedBy: "$")
+                let epTitle: String
+                let epURL: String
+                if parts.count >= 2 {
+                    epTitle = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    epURL = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    epTitle = "第 \(epIdx + 1) 集"
+                    epURL = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                guard epURL.lowercased().hasPrefix("http://") || epURL.lowercased().hasPrefix("https://") else {
+                    continue
+                }
+                parsedEps.append(VodEpisodeLink(index: parsedEps.count, title: epTitle.isEmpty ? "正片" : epTitle, url: epURL))
+            }
+            guard !parsedEps.isEmpty else { continue }
+            let isM3U8 = groupTag.contains("m3u8") || parsedEps.contains { $0.url.lowercased().contains(".m3u8") }
+            if bestGroupEpisodes.isEmpty || (isM3U8 && !bestIsM3U8) || (isM3U8 == bestIsM3U8 && parsedEps.count > bestGroupEpisodes.count) {
+                bestGroupEpisodes = parsedEps
+                bestIsM3U8 = isM3U8
+            }
+        }
+        return bestGroupEpisodes
+    }
+
+    /// Parses LibreTV (`api_site`), TVBox (`sites`), or plain JSON array subscription configs into Apple CMS plugins.
+    public static func parseSubscriptionJSON(_ data: Data) -> [FeedPluginConfig] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        var out: [FeedPluginConfig] = []
+        var seenURLs = Set<String>()
+
+        func appendIfValid(name: String, api: String) {
+            let cleanAPI = api.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (cleanAPI.hasPrefix("http://") || cleanAPI.hasPrefix("https://")),
+                  !cleanName.isEmpty,
+                  seenURLs.insert(cleanAPI.lowercased()).inserted else { return }
+            out.append(FeedPluginConfig(name: cleanName, kind: .appleCMS, endpointURL: cleanAPI, apiKey: "", isEnabled: true))
+        }
+
+        if let dict = root as? [String: Any] {
+            // Format A: LibreTV `{"api_site": {"key": {"api": "...", "name": "..."}}}`
+            if let apiSite = dict["api_site"] as? [String: Any] {
+                for (key, val) in apiSite {
+                    if let entry = val as? [String: Any], let api = entry["api"] as? String {
+                        let name = (entry["name"] as? String) ?? key
+                        appendIfValid(name: name, api: api)
+                    }
+                }
+            }
+            // Format B: TVBox / LibreTV v2 `{"sites": [{"name": "...", "api": "...", "type": 1}]}`
+            if let sites = dict["sites"] as? [[String: Any]] {
+                for site in sites {
+                    let api = (site["api"] as? String) ?? (site["url"] as? String) ?? ""
+                    let name = (site["name"] as? String) ?? (site["key"] as? String) ?? ""
+                    appendIfValid(name: name, api: api)
+                }
+            }
+            // Format C: `{"sources": [...]}`
+            if let sources = dict["sources"] as? [[String: Any]] {
+                for src in sources {
+                    let api = (src["api"] as? String) ?? (src["url"] as? String) ?? ""
+                    let name = (src["name"] as? String) ?? ""
+                    appendIfValid(name: name, api: api)
+                }
+            }
+        } else if let array = root as? [[String: Any]] {
+            for entry in array {
+                let api = (entry["api"] as? String) ?? (entry["url"] as? String) ?? ""
+                let name = (entry["name"] as? String) ?? (entry["key"] as? String) ?? ""
+                appendIfValid(name: name, api: api)
+            }
+        }
+        return out
+    }
+
+    public static func fetchSubscriptionPlugins(from urlString: String) async throws -> [FeedPluginConfig] {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            throw ZReelError.invalidParameter("订阅地址必须为有效的 http(s):// JSON URL")
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12.0
+        req.setValue("ZReel/1.6", forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw ZReelError.networkError("拉取订阅源失败（HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)）")
+        }
+        let parsed = parseSubscriptionJSON(data)
+        guard !parsed.isEmpty else {
+            throw ZReelError.invalidParameter("订阅 JSON 中未找到有效的苹果 CMS 点播源（支持 LibreTV / TVBox 格式）")
+        }
+        return parsed
     }
 
     public static func sortResults(_ results: [AggregatedSearchResult], by order: AggregatorSortOrder) -> [AggregatedSearchResult] {

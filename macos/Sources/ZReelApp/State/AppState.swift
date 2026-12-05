@@ -43,6 +43,8 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
 enum BrowserSubMode: String, CaseIterable, Identifiable {
     case webBrowser = "轻浏览器嗅探"
     case aggregator = "聚合源搜索"
+    case discover = "热播发现"
+    case iptv = "IPTV 直播"
 
     var id: String { rawValue }
 }
@@ -88,6 +90,7 @@ final class AppState {
     var showingAddMagnetSheet: Bool = false
     var showingCloud115Sheet: Bool = false
     var showingTransfersSheet: Bool = false
+    var showingWatchHistorySheet: Bool = false
     var rematchTargetMedia: MediaItem?
     var pendingIMDbConfirmation: PendingMagnetIMDbConfirmation?
     var isIngestingMagnet: Bool = false
@@ -128,6 +131,23 @@ final class AppState {
     var aggregatorSort: AggregatorSortOrder = .seeders
     var aggregatorResults: [AggregatedSearchResult] = []
     var isSearchingAggregator: Bool = false
+    var aggregatorSearchStatus: String = ""
+    var pluginLatencyMap: [String: Int] = [:]
+    var isProbingPlugins: Bool = false
+    var aggregatorSearchTask: Task<Void, Never>?
+
+    // P2: Zero-Key Trending Discover & IPTV Live + XMLTV EPG
+    var trendingCategory: TrendingCategory = .doubanMovies
+    var trendingCards: [TrendingMediaCard] = []
+    var isLoadingTrending: Bool = false
+    var trendingErrorMessage: String?
+    var iptvChannels: [IPTVChannel] = []
+    var iptvEPGMap: [String: [EPGProgram]] = [:]
+    var iptvEPGURL: String = UserDefaults.standard.string(forKey: "zreel.iptvEPGURL") ?? "" {
+        didSet { UserDefaults.standard.set(iptvEPGURL, forKey: "zreel.iptvEPGURL") }
+    }
+    var isLoadingIPTV: Bool = false
+    var isLoadingEPG: Bool = false
 
     // Theater & VLC-Level Player State
     var activePlayingMedia: MediaItem?
@@ -166,11 +186,25 @@ final class AppState {
     var activeTorrents: [EngineTorrentResponse] = []
     var cacheStats: CacheStatsResponse?
     var isSavingStreamToDisk: Bool = false
+    var isDownloadingEpisode: Bool = false
+    var episodeDownloadStatusText: String = ""
     var deadTorrentStallSeconds: Int = 0
     var deadTorrentWarningMessage: String?
     var isPreparingStream: Bool = false
     var streamLoadingStageText: String = ""
     var streamLoadErrorMessage: String?
+
+    // P0/P1: HLS Ad-Filter Proxy, Seamless Source Switch, Skip Intro/Outro & Watch History
+    var hlsAdFilterEnabled: Bool = (UserDefaults.standard.object(forKey: "zreel.hlsAdFilterEnabled") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(hlsAdFilterEnabled, forKey: "zreel.hlsAdFilterEnabled") }
+    }
+    var pendingSeekAfterLoadSeconds: Double?
+    var activeSourceLatencies: [String: Int] = [:]
+    var isProbingSourceLatencies: Bool = false
+    var activeSkipPolicy: MediaSkipPolicy?
+    var hasAppliedIntroSkipForCurrentItem: Bool = false
+    var hasTriggeredOutroSkipForCurrentItem: Bool = false
+    var watchHistory: [WatchHistoryEntry] = []
 
     // 115 Cloud Drive State (Keychain Cookie + Offline Sync + Direct Stream)
     var cloud115Cookie: String = KeychainStore.get("cloud115Cookie") {
@@ -361,6 +395,13 @@ final class AppState {
            direct.scheme?.lowercased().hasPrefix("http") == true {
             return direct
         }
+        if let src = activePlayingSource, src.sourceType == .hlsStream,
+           let hlsURL = URL(string: src.uri) {
+            if engineConnected && hlsAdFilterEnabled {
+                return sidecarClient.hlsProxyURL(for: hlsURL, adFilter: true)
+            }
+            return hlsURL
+        }
         return nil
     }
 
@@ -396,6 +437,8 @@ final class AppState {
             self.browserBookmarks = (try? database.fetchBookmarks()) ?? []
             self.browserHistory = (try? database.fetchBrowserHistory(limit: 60)) ?? []
             self.customAdblockDomains = (try? database.fetchAdblockDomains()) ?? []
+            self.watchHistory = (try? database.fetchWatchHistory(limit: 40)) ?? []
+            self.iptvChannels = (try? database.fetchIPTVChannels()) ?? []
             fsWatcher?.watch(paths: watchedDirectories.map(\.path))
             Task { await refreshSourceAvailabilityAsync() }
         } catch {

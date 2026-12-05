@@ -409,6 +409,83 @@ struct TheaterInspectorView: View {
                 }
             }
 
+            // Per-Media Skip Intro / Outro Policy (P1)
+            if state.activePlayingMedia != nil {
+                let introSec = state.activeSkipPolicy?.skipIntroSeconds ?? 0
+                let outroSec = state.activeSkipPolicy?.skipOutroSeconds ?? 0
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("自动跳过片头 / 片尾", systemImage: "forward.end.fill")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(ZReelTheme.tungsten)
+                        Spacer()
+                        if introSec > 0 || outroSec > 0 {
+                            Button("重置") {
+                                state.saveSkipPolicy(introSeconds: 0, outroSeconds: 0)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption2)
+                            .foregroundStyle(ZReelTheme.textMuted)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("片头：\(Int(introSec))s")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(ZReelTheme.textSecondary)
+                            .frame(width: 68, alignment: .leading)
+                        Button("-15s") {
+                            state.saveSkipPolicy(introSeconds: max(0, introSec - 15), outroSeconds: outroSec)
+                        }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                        Button("+15s") {
+                            state.saveSkipPolicy(introSeconds: introSec + 15, outroSeconds: outroSec)
+                        }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                        Button("设当前") {
+                            state.saveSkipPolicy(introSeconds: snap.currentTime, outroSeconds: outroSec)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZReelTheme.tungsten)
+                        .foregroundStyle(ZReelTheme.void)
+                        .controlSize(.mini)
+                        .help("将当前播放时刻设为本片跳过片头时长")
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("片尾：\(Int(outroSec))s")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(ZReelTheme.textSecondary)
+                            .frame(width: 68, alignment: .leading)
+                        Button("-15s") {
+                            state.saveSkipPolicy(introSeconds: introSec, outroSeconds: max(0, outroSec - 15))
+                        }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                        Button("+15s") {
+                            state.saveSkipPolicy(introSeconds: introSec, outroSeconds: outroSec + 15)
+                        }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                        Button("设当前") {
+                            let rem = max(0, snap.duration - snap.currentTime)
+                            state.saveSkipPolicy(introSeconds: introSec, outroSeconds: rem)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZReelTheme.tungsten)
+                        .foregroundStyle(ZReelTheme.void)
+                        .controlSize(.mini)
+                        .help("将当前剩余时长设为本片跳过片尾时长（自动连播下一集）")
+                    }
+
+                    Toggle("HLS M3U8 切片去广告代理", isOn: $state.hlsAdFilterEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(.caption)
+                }
+                .padding(10)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairline, lineWidth: 1))
+            }
+
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Rust librqbit 引擎")

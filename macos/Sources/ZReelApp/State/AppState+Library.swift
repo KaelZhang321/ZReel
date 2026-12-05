@@ -496,7 +496,10 @@ extension AppState {
                 audioTrackId: selectedAudio,
                 subtitleTrackId: selectedSub
             )
-            try? database?.upsertSourceProgress(sp)
+            try? database?.upsertSourceProgress(sp, episodeCode: activeEpisode?.codeLabel)
+            if let history = try? database?.fetchWatchHistory(limit: 40) {
+                self.watchHistory = history
+            }
         }
     }
 

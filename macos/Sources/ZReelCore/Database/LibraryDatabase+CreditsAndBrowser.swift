@@ -255,17 +255,18 @@ extension LibraryDatabase {
 
     // MARK: - Per-Source Playback Progress & Track Memory (PLAYBACK_PROGRESS)
 
-    public func upsertSourceProgress(_ progress: SourcePlaybackProgress) throws {
+    public func upsertSourceProgress(_ progress: SourcePlaybackProgress, episodeCode: String? = nil) throws {
         lock.lock()
         defer { lock.unlock() }
         try runPrepared("""
-        INSERT INTO playback_progress (source_id, media_id, position_seconds, duration_seconds, audio_track_id, subtitle_track_id, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO playback_progress (source_id, media_id, position_seconds, duration_seconds, audio_track_id, subtitle_track_id, episode_code, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source_id) DO UPDATE SET
             position_seconds=excluded.position_seconds,
             duration_seconds=excluded.duration_seconds,
             audio_track_id=COALESCE(excluded.audio_track_id, playback_progress.audio_track_id),
             subtitle_track_id=COALESCE(excluded.subtitle_track_id, playback_progress.subtitle_track_id),
+            episode_code=COALESCE(excluded.episode_code, playback_progress.episode_code),
             updated_at=excluded.updated_at;
         """) { stmt in
             bindText(stmt, 1, progress.sourceId)
@@ -274,7 +275,8 @@ extension LibraryDatabase {
             sqlite3_bind_double(stmt, 4, progress.durationSeconds)
             bindOptionalText(stmt, 5, progress.audioTrackId)
             bindOptionalText(stmt, 6, progress.subtitleTrackId)
-            bindText(stmt, 7, progress.updatedAt)
+            bindOptionalText(stmt, 7, episodeCode)
+            bindText(stmt, 8, progress.updatedAt)
         }
     }
 
@@ -298,5 +300,174 @@ extension LibraryDatabase {
             subtitleTrackId: sqlite3_column_type(stmt, 5) == SQLITE_NULL ? nil : colText(stmt, 5),
             updatedAt: colText(stmt, 6)
         )
+    }
+
+    public func fetchWatchHistory(limit: Int = 40) throws -> [WatchHistoryEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        let sql = """
+        SELECT
+            pp.media_id,
+            m.title,
+            m.poster_url,
+            pp.source_id,
+            COALESCE(ms.display_name, '已保存片源'),
+            COALESCE(ms.source_type, 'magnet'),
+            pp.episode_code,
+            pp.position_seconds,
+            pp.duration_seconds,
+            pp.updated_at
+        FROM playback_progress pp
+        JOIN media_items m ON m.id = pp.media_id
+        LEFT JOIN media_sources ms ON ms.id = pp.source_id
+        WHERE pp.position_seconds > 1
+        ORDER BY pp.updated_at DESC
+        LIMIT ?;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZReelError.sqlExecutionFailed(lastError())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int(stmt, 1, Int32(limit))
+        var list: [WatchHistoryEntry] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            list.append(WatchHistoryEntry(
+                mediaId: colText(stmt, 0),
+                title: colText(stmt, 1),
+                posterURL: sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : colText(stmt, 2),
+                sourceId: colText(stmt, 3),
+                sourceLabel: colText(stmt, 4),
+                sourceType: SourceType(rawValue: colText(stmt, 5)) ?? .magnet,
+                episodeCode: sqlite3_column_type(stmt, 6) == SQLITE_NULL ? nil : colText(stmt, 6),
+                positionSeconds: sqlite3_column_double(stmt, 7),
+                durationSeconds: sqlite3_column_double(stmt, 8),
+                updatedAt: colText(stmt, 9)
+            ))
+        }
+        return list
+    }
+
+    public func deleteWatchHistoryEntry(sourceId: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try runPrepared("DELETE FROM playback_progress WHERE source_id = ?;") { stmt in
+            bindText(stmt, 1, sourceId)
+        }
+    }
+
+    public func clearWatchHistory() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("DELETE FROM playback_progress;")
+    }
+
+    // MARK: - Per-Media Skip Intro / Outro Policy (v7)
+
+    public func upsertSkipPolicy(_ policy: MediaSkipPolicy) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try runPrepared("""
+        INSERT INTO media_skip_policies (media_id, skip_intro_seconds, skip_outro_seconds)
+        VALUES (?, ?, ?)
+        ON CONFLICT(media_id) DO UPDATE SET
+            skip_intro_seconds=excluded.skip_intro_seconds,
+            skip_outro_seconds=excluded.skip_outro_seconds;
+        """) { stmt in
+            bindText(stmt, 1, policy.mediaId)
+            sqlite3_bind_double(stmt, 2, max(0, policy.skipIntroSeconds))
+            sqlite3_bind_double(stmt, 3, max(0, policy.skipOutroSeconds))
+        }
+    }
+
+    public func fetchSkipPolicy(mediaId: String) throws -> MediaSkipPolicy? {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        let sql = "SELECT media_id, skip_intro_seconds, skip_outro_seconds FROM media_skip_policies WHERE media_id = ? LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZReelError.sqlExecutionFailed(lastError())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, mediaId)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return MediaSkipPolicy(
+            mediaId: colText(stmt, 0),
+            skipIntroSeconds: sqlite3_column_double(stmt, 1),
+            skipOutroSeconds: sqlite3_column_double(stmt, 2)
+        )
+    }
+
+    // MARK: - IPTV Live Channels Persistence (v7)
+
+    public func upsertIPTVChannels(_ channels: [IPTVChannel]) throws {
+        guard !channels.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            for ch in channels {
+                try runPrepared("""
+                INSERT INTO iptv_channels (id, name, group_title, logo_url, tvg_id, stream_url, is_favorite)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    group_title=excluded.group_title,
+                    logo_url=COALESCE(excluded.logo_url, iptv_channels.logo_url),
+                    tvg_id=excluded.tvg_id,
+                    stream_url=excluded.stream_url;
+                """) { stmt in
+                    bindText(stmt, 1, ch.id)
+                    bindText(stmt, 2, ch.name)
+                    bindText(stmt, 3, ch.groupTitle)
+                    bindOptionalText(stmt, 4, ch.logoURL)
+                    bindText(stmt, 5, ch.tvgId)
+                    bindText(stmt, 6, ch.streamURL)
+                    sqlite3_bind_int(stmt, 7, ch.isFavorite ? 1 : 0)
+                }
+            }
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    public func fetchIPTVChannels() throws -> [IPTVChannel] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        let sql = "SELECT name, group_title, logo_url, tvg_id, stream_url, is_favorite FROM iptv_channels ORDER BY is_favorite DESC, group_title ASC, name ASC;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZReelError.sqlExecutionFailed(lastError())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var list: [IPTVChannel] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            list.append(IPTVChannel(
+                name: colText(stmt, 0),
+                groupTitle: colText(stmt, 1),
+                logoURL: sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : colText(stmt, 2),
+                tvgId: colText(stmt, 3),
+                streamURL: colText(stmt, 4),
+                isFavorite: sqlite3_column_int(stmt, 5) == 1
+            ))
+        }
+        return list
+    }
+
+    public func setIPTVChannelFavorite(id: String, isFavorite: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try runPrepared("UPDATE iptv_channels SET is_favorite = ? WHERE id = ?;") { stmt in
+            sqlite3_bind_int(stmt, 1, isFavorite ? 1 : 0)
+            bindText(stmt, 2, id)
+        }
+    }
+
+    public func clearIPTVChannels() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("DELETE FROM iptv_channels;")
     }
 }

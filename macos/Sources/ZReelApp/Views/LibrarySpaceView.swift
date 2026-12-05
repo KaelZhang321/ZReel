@@ -913,17 +913,18 @@ struct LibrarySpaceView: View {
     private func sourceCartridge(media: MediaItem, source: MediaSource) -> some View {
         let isLocal = source.sourceType == .localFile
         let isCloud115 = source.sourceType == .cloud115
+        let isHLS = source.sourceType == .hlsStream
         let localExists = isLocal ? (state.sourceAvailabilityMap[source.uri] ?? source.isAvailable) : true
-        let badgeColor: Color = isCloud115
+        let badgeColor: Color = (isCloud115 || isHLS)
             ? .cyan
             : (isLocal ? (localExists ? ZReelTheme.doubanGreen : Color.orange) : ZReelTheme.tungsten)
         let iconName = isCloud115
             ? "icloud.fill"
-            : (isLocal ? "internaldrive.fill" : "dot.radiowaves.left.and.right")
+            : (isHLS ? "play.tv.fill" : (isLocal ? "internaldrive.fill" : "dot.radiowaves.left.and.right"))
         let statusTag = isCloud115
             ? "● 115 云端"
-            : (isLocal ? (localExists ? "● 就绪" : "● 离线") : "● 磁力流")
-        let playLabel = isCloud115 ? "▶ 115 播" : (isLocal ? "▶ 播放" : "▶ 秒播")
+            : (isHLS ? "● HLS 点播" : (isLocal ? (localExists ? "● 就绪" : "● 离线") : "● 磁力流"))
+        let playLabel = isCloud115 ? "▶ 115 播" : (isHLS ? "▶ HLS 播" : (isLocal ? "▶ 播放" : "▶ 秒播"))
         let isHovered = hoveredSourceId == source.id
 
         return HStack(spacing: 6) {

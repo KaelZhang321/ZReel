@@ -968,6 +968,196 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(resolved.headers["Cookie"], "UID=88776655_A1; SEID=xyz")
     }
 
+    func testAppleCMSVodAndSubscriptionJSONParsing() throws {
+        let appleCMSJSON = """
+        {
+          "code": 1,
+          "list": [
+            {
+              "vod_name": "三体",
+              "vod_year": "2023",
+              "vod_remarks": "更新至30集",
+              "vod_pic": "https://img.example.com/threebody.jpg",
+              "vod_time": "2025-01-01 12:00:00",
+              "vod_play_from": "webplayer$$$hls_m3u8",
+              "vod_play_url": "第01集$https://iframe.example.com/1$$$第01集$https://cdn.example.com/ep1/index.m3u8#第02集$https://cdn.example.com/ep2/index.m3u8"
+            }
+          ]
+        }
+        """
+        let results = try FeedAggregatorService.parseAppleCMSJSON(
+            data: Data(appleCMSJSON.utf8),
+            pluginName: "测试点播源"
+        )
+        XCTAssertEqual(results.count, 1)
+        let first = try XCTUnwrap(results.first)
+        XCTAssertEqual(first.sourceType, .hlsStream)
+        XCTAssertEqual(first.year, 2023)
+        XCTAssertEqual(first.posterURL, "https://img.example.com/threebody.jpg")
+        XCTAssertEqual(first.episodes.count, 2)
+        XCTAssertEqual(first.episodes[0].url, "https://cdn.example.com/ep1/index.m3u8")
+        XCTAssertEqual(first.episodes[1].title, "第02集")
+
+        // LibreTV api_site + TVBox sites subscription JSON
+        let subJSON = """
+        {
+          "api_site": {
+            "vod1": { "name": "资源一号", "api": "https://vod1.example.com/api.php/provide/vod" },
+            "vod2": { "name": "资源二号", "api": "https://vod2.example.com/api.php/provide/vod" }
+          },
+          "sites": [
+            { "name": "重复源", "api": "https://vod1.example.com/api.php/provide/vod" },
+            { "name": "TVBox源", "api": "https://tvbox.example.com/api.php/provide/vod" }
+          ]
+        }
+        """
+        let plugins = FeedAggregatorService.parseSubscriptionJSON(Data(subJSON.utf8))
+        XCTAssertEqual(plugins.count, 3)
+        XCTAssertTrue(plugins.allSatisfy { $0.kind == .appleCMS })
+    }
+
+    func testSidecarClientBuildsHLSProxyURL() {
+        let client = SidecarClient(port: 19527, bearerToken: "secret-tok")
+        let upstream = URL(string: "https://cdn.example.com/live/master.m3u8?k=1")!
+        let proxied = client.hlsProxyURL(for: upstream, adFilter: true, referer: "https://ref.example.com")
+        XCTAssertEqual(proxied.host, "127.0.0.1")
+        XCTAssertEqual(proxied.port, 19527)
+        XCTAssertEqual(proxied.path, "/api/v1/hls/proxy")
+        let comps = URLComponents(url: proxied, resolvingAgainstBaseURL: false)
+        let q = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(q["url"], upstream.absoluteString)
+        XCTAssertEqual(q["ad_filter"], "true")
+        XCTAssertEqual(q["token"], "secret-tok")
+        XCTAssertEqual(q["referer"], "https://ref.example.com")
+    }
+
+    func testDatabaseV7SkipPolicyWatchHistoryAndIPTVPersistence() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        let media = MediaItem(
+            id: "v7-series-1",
+            title: "繁花",
+            releaseYear: 2023,
+            posterURL: "https://img.example.com/blossoms.jpg",
+            sources: [
+                MediaSource(id: "src-mag", mediaId: "v7-series-1", sourceType: .magnet, displayName: "Magnet", uri: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+                MediaSource(id: "src-hls", mediaId: "v7-series-1", sourceType: .hlsStream, displayName: "HLS 点播", uri: "https://cdn.example.com/ep1.m3u8"),
+                MediaSource(id: "src-115", mediaId: "v7-series-1", sourceType: .cloud115, displayName: "115 高速", uri: "115://pickcode/pc999"),
+                MediaSource(id: "src-loc", mediaId: "v7-series-1", sourceType: .localFile, displayName: "本地原盘", uri: "/tmp/blossoms.mkv")
+            ]
+        )
+        try db.upsertMediaItem(media)
+
+        // Verify full source ordering: local_file > cloud_115 > hls_stream > magnet
+        let fetched = try XCTUnwrap(try db.fetchMedia(id: "v7-series-1"))
+        XCTAssertEqual(fetched.sources.map(\.sourceType), [.localFile, .cloud115, .hlsStream, .magnet])
+
+        // Skip Intro / Outro persistence
+        try db.upsertSkipPolicy(MediaSkipPolicy(mediaId: "v7-series-1", skipIntroSeconds: 95, skipOutroSeconds: 120))
+        let policy = try XCTUnwrap(try db.fetchSkipPolicy(mediaId: "v7-series-1"))
+        XCTAssertEqual(policy.skipIntroSeconds, 95, accuracy: 0.01)
+        XCTAssertEqual(policy.skipOutroSeconds, 120, accuracy: 0.01)
+
+        // Watch History join + delete
+        try db.upsertSourceProgress(
+            SourcePlaybackProgress(sourceId: "src-hls", mediaId: "v7-series-1", positionSeconds: 642, durationSeconds: 2700),
+            episodeCode: "S01E04"
+        )
+        let history = try db.fetchWatchHistory(limit: 20)
+        XCTAssertEqual(history.count, 1)
+        XCTAssertEqual(history[0].title, "繁花")
+        XCTAssertEqual(history[0].episodeCode, "S01E04")
+        XCTAssertEqual(history[0].sourceType, .hlsStream)
+        XCTAssertEqual(history[0].positionSeconds, 642, accuracy: 0.1)
+
+        try db.deleteWatchHistoryEntry(sourceId: "src-hls")
+        XCTAssertTrue(try db.fetchWatchHistory(limit: 20).isEmpty)
+
+        // IPTV channels CRUD + favorite ordering
+        let ch1 = IPTVChannel(name: "CCTV-1 综合", groupTitle: "央视", tvgId: "cctv1", streamURL: "https://iptv.example.com/cctv1.m3u8")
+        let ch2 = IPTVChannel(name: "凤凰中文", groupTitle: "港澳", tvgId: "phoenix", streamURL: "https://iptv.example.com/phoenix.m3u8")
+        try db.upsertIPTVChannels([ch1, ch2])
+        try db.setIPTVChannelFavorite(id: ch2.id, isFavorite: true)
+        let savedChannels = try db.fetchIPTVChannels()
+        XCTAssertEqual(savedChannels.count, 2)
+        XCTAssertEqual(savedChannels[0].name, "凤凰中文")
+        XCTAssertTrue(savedChannels[0].isFavorite)
+    }
+
+    func testTrendingDiscoverParsersForDoubanAndBangumi() {
+        let doubanJSON = """
+        {
+          "subjects": [
+            { "id": "35603727", "title": "沙丘2", "rate": "8.2", "cover": "https://img1.doubanio.com/dune2.jpg", "is_new": false },
+            { "id": "36000001", "title": "新片测试", "rate": "", "cover": "https://img1.doubanio.com/new.jpg", "is_new": true }
+          ]
+        }
+        """
+        let doubanCards = TrendingDiscoverService.parseDoubanSubjects(data: Data(doubanJSON.utf8), mediaType: .movie)
+        XCTAssertEqual(doubanCards.count, 2)
+        XCTAssertEqual(doubanCards[0].title, "沙丘2")
+        XCTAssertEqual(doubanCards[0].score ?? 0, 8.2, accuracy: 0.01)
+        XCTAssertEqual(doubanCards[1].sourceBadge, "豆瓣新片")
+
+        let bgmJSON = """
+        [
+          {
+            "weekday": { "id": 1, "cn": "星期一" },
+            "items": [
+              { "id": 1001, "name": "Monday Anime", "name_cn": "周一新番", "air_date": "2026-04-06", "rating": { "score": 7.8 }, "images": { "large": "https://lain.bgm.tv/1001.jpg" } }
+            ]
+          },
+          {
+            "weekday": { "id": 5, "cn": "星期五" },
+            "items": [
+              { "id": 1005, "name": "Friday Anime", "name_cn": "周五神作", "air_date": "2026-04-10", "rating": { "score": 8.9 }, "images": { "large": "https://lain.bgm.tv/1005.jpg" } }
+            ]
+          }
+        ]
+        """
+        let bgmCards = TrendingDiscoverService.parseBangumiCalendar(data: Data(bgmJSON.utf8), preferredWeekday: 5)
+        XCTAssertEqual(bgmCards.count, 2)
+        XCTAssertEqual(bgmCards[0].title, "周五神作")
+        XCTAssertEqual(bgmCards[0].year, 2026)
+        XCTAssertEqual(bgmCards[0].sourceBadge, "Bangumi · 星期五")
+    }
+
+    func testIPTVM3UAndXMLTVEPGParsing() throws {
+        let m3u = """
+        #EXTM3U
+        #EXTINF:-1 tvg-id="cctv1" tvg-logo="https://logo.example.com/cctv1.png" group-title="央视高清",CCTV-1 综合
+        https://stream.example.com/cctv1.m3u8
+        #EXTINF:-1 tvg-id="cctv5" group-title="体育",CCTV-5 体育
+        https://stream.example.com/cctv5.m3u8
+        """
+        let channels = IPTVService.parseM3U(m3u)
+        XCTAssertEqual(channels.count, 2)
+        XCTAssertEqual(channels[0].name, "CCTV-1 综合")
+        XCTAssertEqual(channels[0].groupTitle, "央视高清")
+        XCTAssertEqual(channels[0].tvgId, "cctv1")
+        XCTAssertEqual(channels[0].logoURL, "https://logo.example.com/cctv1.png")
+
+        let xmltv = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <tv>
+          <programme start="20260401190000 +0800" stop="20260401193000 +0800" channel="cctv1">
+            <title lang="zh">新闻联播</title>
+          </programme>
+          <programme start="20260401193000 +0800" stop="20260401200000 +0800" channel="cctv1">
+            <title lang="zh">焦点访谈</title>
+          </programme>
+        </tv>
+        """
+        let epgMap = IPTVService.parseXMLTV(Data(xmltv.utf8))
+        let midTime = try XCTUnwrap(IPTVService.parseXMLTVTimestamp("20260401191500 +0800"))
+        let pair = IPTVService.currentAndNextProgram(
+            for: channels[0],
+            in: epgMap,
+            at: Date(timeIntervalSince1970: midTime)
+        )
+        XCTAssertEqual(pair.current?.title, "新闻联播")
+        XCTAssertEqual(pair.next?.title, "焦点访谈")
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

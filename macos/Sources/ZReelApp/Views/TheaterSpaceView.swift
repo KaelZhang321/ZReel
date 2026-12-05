@@ -114,6 +114,7 @@ struct TheaterSpaceView: View {
     @Bindable var state: AppState
     @State private var activeTab: TheaterInspectorTab = .stream
     @State private var showingDLNAPopover: Bool = false
+    @State private var showingSourceSwitchPopover: Bool = false
     @State private var pipBox = PiPControllerBox()
     @State private var isHUDVisible: Bool = true
     @State private var isHoveringControls: Bool = false
@@ -182,6 +183,9 @@ struct TheaterSpaceView: View {
         .onChange(of: showingDLNAPopover) { _, _ in
             bumpHUDActivity()
         }
+        .onChange(of: showingSourceSwitchPopover) { _, _ in
+            bumpHUDActivity()
+        }
         .onDisappear {
             hudHideTask?.cancel()
         }
@@ -199,6 +203,7 @@ struct TheaterSpaceView: View {
               state.streamLoadErrorMessage == nil,
               (state.activePlayingSource != nil || state.activeEpisode != nil),
               !showingDLNAPopover,
+              !showingSourceSwitchPopover,
               !isHoveringControls else {
             return
         }
@@ -210,6 +215,7 @@ struct TheaterSpaceView: View {
                       !state.isPreparingStream,
                       state.streamLoadErrorMessage == nil,
                       !showingDLNAPopover,
+                      !showingSourceSwitchPopover,
                       !isHoveringControls else { return }
                 withAnimation(.easeInOut(duration: 0.45)) {
                     isHUDVisible = false
@@ -492,6 +498,28 @@ struct TheaterSpaceView: View {
                             .buttonStyle(.plain)
                             .disabled(state.isSavingStreamToDisk)
                             .help("将当前已缓存的磁力流永久保存到本地影片目录")
+                        } else if state.activePlayingSource?.sourceType == .hlsStream || state.activePlayingSource?.sourceType == .cloud115 {
+                            Button {
+                                Task { await state.downloadActiveStreamToLocalLibrary() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if state.isDownloadingEpisode {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "arrow.down.to.line.circle.fill")
+                                    }
+                                    Text(state.isDownloadingEpisode ? "封装中..." : "下载本集 MP4")
+                                }
+                                .font(.system(size: 10.5, weight: .bold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.cyan.opacity(0.45), lineWidth: 1))
+                                .foregroundStyle(Color.cyan)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(state.isDownloadingEpisode)
+                            .help("使用内置 FFmpeg 无损将当前 HLS / 115 播放流离线归档为本地 MP4")
                         }
                         Button {
                             state.toggleAlwaysOnTop()
@@ -614,6 +642,12 @@ struct TheaterSpaceView: View {
                         .foregroundStyle(ZReelTheme.tungsten)
                 } else if state.activePlayingSource?.sourceType == .cloud115 {
                     Text("115 云端直链 · \(state.playerEngine.engineName)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Color.cyan)
+                } else if state.activePlayingSource?.sourceType == .hlsStream {
+                    Text(state.hlsAdFilterEnabled && state.engineConnected
+                        ? "HLS 去广告代理 · \(state.playerEngine.engineName)"
+                        : "HLS 直连流 · \(state.playerEngine.engineName)")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(Color.cyan)
                 } else if state.activePlayingSource?.sourceType == .localFile {
@@ -787,6 +821,31 @@ struct TheaterSpaceView: View {
                 .buttonStyle(.plain)
                 .help("A-B 区间循环（依次点击设置 A 点、B 点、关闭循环）")
 
+                if let currentMedia = state.activePlayingMedia, !currentMedia.sources.isEmpty {
+                    Button {
+                        showingSourceSwitchPopover.toggle()
+                        if showingSourceSwitchPopover {
+                            Task { await state.probeActiveMediaSourcesLatency() }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 10.5))
+                            Text("换源\(currentMedia.sources.count > 1 ? "(\(currentMedia.sources.count))" : "")")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(showingSourceSwitchPopover ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(showingSourceSwitchPopover ? ZReelTheme.tungsten : ZReelTheme.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换本片其他播放源（支持实时测速并无缝保留当前播放进度）")
+                    .popover(isPresented: $showingSourceSwitchPopover) {
+                        sourceSwitchPopoverContent(media: currentMedia)
+                    }
+                }
+
                 Button { state.captureScreenshot() } label: {
                     Image(systemName: "camera")
                         .font(.system(size: 11.5))
@@ -891,6 +950,92 @@ struct TheaterSpaceView: View {
         .padding(14)
         .background(ZReelTheme.surface.opacity(0.88), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+    }
+
+    private func sourceSwitchPopoverContent(media: MediaItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("无缝切换片源（保留当前进度）", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(ZReelTheme.tungsten)
+                Spacer()
+                Button {
+                    Task { await state.probeActiveMediaSourcesLatency() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if state.isProbingSourceLatencies { ProgressView().controlSize(.mini) }
+                        Text("测速")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(state.isProbingSourceLatencies)
+            }
+
+            Divider().overlay(ZReelTheme.hairline)
+
+            ScrollView {
+                VStack(spacing: 7) {
+                    ForEach(media.sources) { src in
+                        let isCurrent = state.activePlayingSource?.id == src.id
+                        let latency = state.activeSourceLatencies[src.id]
+                        Button {
+                            showingSourceSwitchPopover = false
+                            if !isCurrent {
+                                state.switchTheaterSource(to: src)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: isCurrent ? "checkmark.circle.fill" : "play.circle")
+                                    .foregroundStyle(isCurrent ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(src.displayName)
+                                        .font(.system(size: 11.5, weight: isCurrent ? .bold : .medium))
+                                        .foregroundStyle(ZReelTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Text("\(src.sourceType.rawValue) · \(src.resolution) · \(src.videoCodec)")
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(ZReelTheme.textMuted)
+                                }
+                                Spacer()
+                                if let ms = latency {
+                                    Text(ms < 0 ? "离线" : (ms <= 1 ? "本地" : "\(ms)ms"))
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background((ms < 0 ? Color.red : (ms < 450 ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)).opacity(0.16), in: Capsule())
+                                        .foregroundStyle(ms < 0 ? Color.red : (ms < 450 ? ZReelTheme.doubanGreen : ZReelTheme.tungsten))
+                                }
+                            }
+                            .padding(8)
+                            .background(isCurrent ? ZReelTheme.tungsten.opacity(0.14) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isCurrent ? ZReelTheme.tungsten.opacity(0.45) : ZReelTheme.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 240)
+
+            HStack {
+                Text("当前进度 \(formatSeconds(state.playerSnapshot.currentTime)) 将在切源后自动恢复")
+                    .font(.caption2)
+                    .foregroundStyle(ZReelTheme.textMuted)
+                Spacer()
+                Button("搜更多源") {
+                    showingSourceSwitchPopover = false
+                    state.aggregatorQuery = media.title
+                    state.browserSubMode = .aggregator
+                    state.activeSpace = .browser
+                    Task { await state.runAggregatorSearch() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+        .background(ZReelTheme.surface)
     }
 
     private var dlnaPopoverContent: some View {

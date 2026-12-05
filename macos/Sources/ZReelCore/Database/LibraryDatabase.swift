@@ -202,7 +202,25 @@ public final class LibraryDatabase: @unchecked Sendable {
             duration_seconds REAL NOT NULL DEFAULT 0,
             audio_track_id TEXT,
             subtitle_track_id TEXT,
+            episode_code TEXT,
             updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS media_skip_policies (
+            media_id TEXT PRIMARY KEY,
+            skip_intro_seconds REAL NOT NULL DEFAULT 0,
+            skip_outro_seconds REAL NOT NULL DEFAULT 0,
+            FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS iptv_channels (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            group_title TEXT NOT NULL DEFAULT '未分组',
+            logo_url TEXT,
+            tvg_id TEXT NOT NULL DEFAULT '',
+            stream_url TEXT NOT NULL,
+            is_favorite INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE INDEX IF NOT EXISTS idx_media_sources_media ON media_sources(media_id);
@@ -247,6 +265,10 @@ public final class LibraryDatabase: @unchecked Sendable {
             WHERE id NOT IN (SELECT id FROM media_items);
             """)
             try exec("PRAGMA user_version = 6;")
+        }
+        if currentVersion < 7 {
+            try? exec("ALTER TABLE playback_progress ADD COLUMN episode_code TEXT;")
+            try exec("PRAGMA user_version = 7;")
         }
     }
 
@@ -591,8 +613,9 @@ public final class LibraryDatabase: @unchecked Sendable {
             ORDER BY CASE source_type
                 WHEN 'local_file' THEN 0
                 WHEN 'cloud_115' THEN 1
-                WHEN 'torrent' THEN 2
-                ELSE 3
+                WHEN 'hls_stream' THEN 2
+                WHEN 'torrent' THEN 3
+                ELSE 4
             END ASC, file_size DESC;
             """,
             -1,
@@ -939,8 +962,9 @@ public final class LibraryDatabase: @unchecked Sendable {
             ORDER BY CASE source_type
                 WHEN 'local_file' THEN 0
                 WHEN 'cloud_115' THEN 1
-                WHEN 'torrent' THEN 2
-                ELSE 3
+                WHEN 'hls_stream' THEN 2
+                WHEN 'torrent' THEN 3
+                ELSE 4
             END ASC, file_size DESC;
             """,
             -1,

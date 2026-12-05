@@ -116,6 +116,9 @@ struct ContentView: View {
         .sheet(isPresented: $state.showingTransfersSheet) {
             TransfersSheetView(state: state)
         }
+        .sheet(isPresented: $state.showingWatchHistorySheet) {
+            WatchHistorySheetView(state: state)
+        }
         .sheet(item: $state.rematchTargetMedia) { media in
             RematchSheetView(state: state, media: media)
         }
@@ -286,6 +289,28 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help("立即锁定 ZReel")
             }
+
+            Button {
+                state.refreshWatchHistory()
+                state.showingWatchHistorySheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11))
+                    if !state.watchHistory.isEmpty {
+                        Text("\(state.watchHistory.count)")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.05), in: Capsule())
+                .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
+                .foregroundStyle(state.watchHistory.isEmpty ? ZReelTheme.textSecondary : ZReelTheme.tungsten)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("观影历史与断点续播")
 
             Button {
                 state.showingCloud115Sheet = true
