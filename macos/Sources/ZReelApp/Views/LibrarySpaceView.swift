@@ -1339,8 +1339,8 @@ struct LibrarySpaceView: View {
     }
 
     private func filmstripDock(compact: Bool) -> some View {
-        let frameW: CGFloat = compact ? 58 : 66
-        let frameH: CGFloat = compact ? 82 : 94
+        let frameW: CGFloat = compact ? 60 : 68
+        let frameH: CGFloat = compact ? 84 : 98
 
         return VStack(spacing: 0) {
             // Ultra-slim header rail (edge-to-edge)
@@ -1496,8 +1496,9 @@ struct LibrarySpaceView: View {
                                 }
                             }
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 3)
+                            .padding(.vertical, 4)
                         }
+                        .frame(height: frameH + 12)
                         .mask(
                             LinearGradient(
                                 stops: [
@@ -1522,10 +1523,11 @@ struct LibrarySpaceView: View {
                     SprocketStrip()
                         .padding(.horizontal, 10)
                 }
-                .padding(.vertical, 5)
+                .padding(.vertical, 4)
                 .background(ZReelTheme.surface.opacity(0.95))
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func badge(_ text: String, color: Color, mono: Bool = false) -> some View {

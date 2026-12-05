@@ -385,6 +385,7 @@ struct Cloud115SheetView: View {
                             }
                         }
                     }
+                    .frame(height: 26)
                     Button("全部同步") {
                         Task { await state.refreshAllWatchedCloud115Folders() }
                     }

@@ -64,6 +64,7 @@ struct IPTVWorkspaceView: View {
                                 }
                             }
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(14)

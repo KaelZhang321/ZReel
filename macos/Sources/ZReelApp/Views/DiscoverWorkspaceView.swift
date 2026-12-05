@@ -87,6 +87,7 @@ struct DiscoverWorkspaceView: View {
                             }
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(14)
