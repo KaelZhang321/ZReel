@@ -86,6 +86,7 @@ final class AppState {
     var omniQuery: String = ""
     var showingSettings: Bool = false
     var showingAddMagnetSheet: Bool = false
+    var showingCloud115Sheet: Bool = false
     var showingTransfersSheet: Bool = false
     var rematchTargetMedia: MediaItem?
     var pendingIMDbConfirmation: PendingMagnetIMDbConfirmation?
@@ -170,6 +171,25 @@ final class AppState {
     var isPreparingStream: Bool = false
     var streamLoadingStageText: String = ""
     var streamLoadErrorMessage: String?
+
+    // 115 Cloud Drive State (Keychain Cookie + Offline Sync + Direct Stream)
+    var cloud115Cookie: String = KeychainStore.get("cloud115Cookie") {
+        didSet { KeychainStore.set(cloud115Cookie, for: "cloud115Cookie") }
+    }
+    var cloud115TargetCID: String = UserDefaults.standard.string(forKey: "zreel.cloud115TargetCID") ?? "" {
+        didSet { UserDefaults.standard.set(cloud115TargetCID, forKey: "zreel.cloud115TargetCID") }
+    }
+    var cloud115UserAgent: String = UserDefaults.standard.string(forKey: "zreel.cloud115UserAgent") ?? Cloud115Service.defaultUserAgent {
+        didSet { UserDefaults.standard.set(cloud115UserAgent, forKey: "zreel.cloud115UserAgent") }
+    }
+    var cloud115Account: Cloud115AccountInfo?
+    var isSyncingTo115: Bool = false
+    var cloud115OfflineTasks: [Cloud115OfflineTask] = []
+    var isLoading115Tasks: Bool = false
+    var cloud115BrowserFiles: [Cloud115FileItem] = []
+    var cloud115FolderStack: [(cid: String, name: String)] = [("0", "根目录")]
+    var isLoading115Files: Bool = false
+    var activeCloud115StreamURL: URL?
 
     // Secure Keychain-Backed Secrets & Preferences
     var tmdbAPIKey: String = KeychainStore.get("tmdbApiKey", legacyUserDefaultsKey: "zreel.tmdbApiKey") {
@@ -327,11 +347,19 @@ final class AppState {
     }
 
     var activePlaybackURL: URL? {
+        if let cloudURL = activeCloud115StreamURL {
+            return cloudURL
+        }
         if let torrent = activeTorrentStats, let url = URL(string: torrent.streamURL) {
             return url
         }
         if let src = activePlayingSource, src.sourceType == .localFile {
             return URL(fileURLWithPath: src.uri)
+        }
+        if let src = activePlayingSource, src.sourceType == .cloud115,
+           let direct = URL(string: src.uri),
+           direct.scheme?.lowercased().hasPrefix("http") == true {
+            return direct
         }
         return nil
     }

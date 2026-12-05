@@ -156,6 +156,7 @@ extension AppState {
         activePlayingSource = targetSource
         activeTorrentInfoHash = nil
         activeTorrentStats = nil
+        activeCloud115StreamURL = nil
         deadTorrentStallSeconds = 0
         deadTorrentWarningMessage = nil
         streamLoadErrorMessage = nil
@@ -167,7 +168,7 @@ extension AppState {
         guard let targetSource else {
             isPreparingStream = false
             streamLoadingStageText = ""
-            streamLoadErrorMessage = "该影片暂无可播放片源，请先添加本地文件或磁力链接。"
+            streamLoadErrorMessage = "该影片暂无可播放片源，请先添加本地文件、磁力链接或 115 链接。"
             showToast("该影片暂无可播放片源")
             return
         }
@@ -189,6 +190,12 @@ extension AppState {
             }
             markWatchingIfNeeded(media)
             showToast("正在硬解播放：\(media.title)")
+        } else if targetSource.sourceType == .cloud115 {
+            isPreparingStream = true
+            streamLoadingStageText = "正在解析 115 云端高清播放流..."
+            playbackLaunchTask = Task {
+                await startCloud115Playback(media: media, source: targetSource)
+            }
         } else {
             isPreparingStream = true
             streamLoadingStageText = "正在连接 Rust librqbit P2P 流媒体引擎..."
@@ -826,6 +833,7 @@ extension AppState {
         activePlayingSource = nil
         activeTorrentInfoHash = nil
         activeTorrentStats = nil
+        activeCloud115StreamURL = nil
         showToast("已关闭悬浮影院微窗")
     }
 

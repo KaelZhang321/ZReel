@@ -110,6 +110,9 @@ struct ContentView: View {
         .sheet(isPresented: $state.showingAddMagnetSheet) {
             AddMagnetSheetView(state: state)
         }
+        .sheet(isPresented: $state.showingCloud115Sheet) {
+            Cloud115SheetView(state: state)
+        }
         .sheet(isPresented: $state.showingTransfersSheet) {
             TransfersSheetView(state: state)
         }
@@ -283,6 +286,25 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help("立即锁定 ZReel")
             }
+
+            Button {
+                state.showingCloud115Sheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "icloud.and.arrow.down.fill")
+                        .font(.system(size: 11))
+                    Text("115")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(state.hasCloud115Configured ? Color.cyan.opacity(0.14) : Color.white.opacity(0.05), in: Capsule())
+                .overlay(Capsule().stroke(state.hasCloud115Configured ? Color.cyan.opacity(0.45) : ZReelTheme.hairline, lineWidth: 1))
+                .foregroundStyle(state.hasCloud115Configured ? Color.cyan : ZReelTheme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("115 网盘 · 通过 115 链接播放与离线同步")
 
             Button {
                 state.showingTransfersSheet = true
@@ -500,6 +522,69 @@ struct ContentView: View {
                                 .background(ZReelTheme.doubanGreen.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
+                            Button {
+                                state.showingOmniCommand = false
+                                Task { await state.syncMagnetTo115(magnetURI: expandedMagnet) }
+                            } label: {
+                                HStack {
+                                    Text("同步到 115 网盘云离线下载")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(Color.cyan)
+                                    Spacer()
+                                    Text("☁ 同步 115")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(Color.cyan)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(Color.cyan.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else if Cloud115Service.parse115Link(state.omniQuery) != nil {
+                        let raw115 = state.omniQuery
+                        VStack(spacing: 6) {
+                            Button {
+                                state.showingOmniCommand = false
+                                state.omniQuery = ""
+                                Task { await state.playCloud115Link(raw115, saveToLibrary: false) }
+                            } label: {
+                                HStack {
+                                    Label("通过 115 链接立即播放", systemImage: "icloud.and.arrow.down.fill")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Color.cyan)
+                                    Spacer()
+                                    Text("▶ 立即播放 ↵")
+                                        .font(.caption2.monospaced())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.cyan.opacity(0.2), in: Capsule())
+                                        .foregroundStyle(Color.cyan)
+                                }
+                                .padding(10)
+                                .background(Color.cyan.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                state.showingOmniCommand = false
+                                state.omniQuery = ""
+                                Task { await state.playCloud115Link(raw115, saveToLibrary: true) }
+                            } label: {
+                                HStack {
+                                    Text("匹配 IMDb 并以 115 片源入库播放")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(ZReelTheme.tungsten)
+                                    Spacer()
+                                    Text("入库 + 播放")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(ZReelTheme.tungsten)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(ZReelTheme.tungsten.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
                         }
                     } else {
                         let filtered = state.mediaItems.filter {
@@ -636,6 +721,10 @@ struct ContentView: View {
             state.showingOmniCommand = false
             state.omniQuery = ""
             Task { await state.ingestMagnetToLibrary(magnet, autoPlay: false) }
+        } else if Cloud115Service.parse115Link(q) != nil {
+            state.showingOmniCommand = false
+            state.omniQuery = ""
+            Task { await state.playCloud115Link(q, saveToLibrary: false) }
         } else if q.lowercased().hasPrefix("http://") || q.lowercased().hasPrefix("https://") {
             state.browserURLString = q
             state.activeSpace = .browser

@@ -138,6 +138,17 @@ struct AddMagnetSheetView: View {
             }
 
             HStack {
+                if let uri = expandedMagnet {
+                    Button {
+                        Task { await state.syncMagnetTo115(magnetURI: uri) }
+                    } label: {
+                        Label(state.isSyncingTo115 ? "同步中..." : "同步到 115", systemImage: "icloud.and.arrow.up")
+                            .font(.system(size: 12))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(state.isSyncingTo115)
+                    .help("将此磁力推送至 115 网盘云离线下载")
+                }
                 Spacer()
                 Button("入库并立即播放") {
                     let raw = magnetInput

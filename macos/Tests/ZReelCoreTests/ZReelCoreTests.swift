@@ -889,6 +889,70 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertNil(decoded.errorMessage)
     }
 
+    func testCloud115ServiceParsesLinksCookiesAndAPIPayloads() throws {
+        // 1. Cookie UID extraction
+        XCTAssertEqual(
+            Cloud115Service.extractUID(from: "CID=abc; UID=88776655_A1_1730000000; SEID=xyz"),
+            "88776655"
+        )
+
+        // 2. Link classification
+        XCTAssertEqual(
+            Cloud115Service.parse115Link("115://pickcode/ep4k9abc123def456"),
+            .pickCode("ep4k9abc123def456")
+        )
+        XCTAssertEqual(
+            Cloud115Service.parse115Link("https://v.anxia.com/?pickcode=e9x2k1abc99887766&share_id=0"),
+            .pickCode("e9x2k1abc99887766")
+        )
+        XCTAssertEqual(
+            Cloud115Service.parse115Link("https://115.com/s/sw3ab89cd?password=xy12"),
+            .shareLink(shareCode: "sw3ab89cd", receiveCode: "xy12")
+        )
+        if case .directStream(let url, let name) = Cloud115Service.parse115Link("https://cdnfdfs.115.com/video/Dune.2024.2160p.mkv") {
+            XCTAssertEqual(url.host, "cdnfdfs.115.com")
+            XCTAssertEqual(name, "Dune.2024.2160p.mkv")
+        } else {
+            XCTFail("Expected .directStream for 115 CDN link")
+        }
+
+        // 3. Offline sign & add responses
+        let signJSON = #"{"state":true,"sign":"abc999sign","time":1730001234}"#
+        let sign = try Cloud115Service.parseOfflineSignResponse(Data(signJSON.utf8), fallbackUID: "88776655")
+        XCTAssertEqual(sign.uid, "88776655")
+        XCTAssertEqual(sign.sign, "abc999sign")
+        XCTAssertEqual(sign.time, 1730001234)
+
+        let addExistsJSON = #"{"state":false,"errcode":10008,"error_msg":"任务已存在","info_hash":"82ec667f57e140f4fea20e077083d8d5625b187f","name":"欢迎.2160p.mkv"}"#
+        let addRes = try Cloud115Service.parseOfflineAddResponse(Data(addExistsJSON.utf8), fallbackName: "fallback")
+        XCTAssertTrue(addRes.alreadyExisted)
+        XCTAssertEqual(addRes.name, "欢迎.2160p.mkv")
+
+        // 4. Offline tasks & directory files & HLS stream decoding
+        let tasksJSON = #"{"state":true,"tasks":[{"info_hash":"82ec667f57e140f4fea20e077083d8d5625b187f","name":"欢迎.2160p","size":6203684555,"percentDone":100,"status":2,"file_id":"29900112233"}]}"#
+        let tasks = try Cloud115Service.parseOfflineTasksResponse(Data(tasksJSON.utf8))
+        XCTAssertEqual(tasks.count, 1)
+        XCTAssertTrue(tasks[0].isCompleted)
+        XCTAssertEqual(tasks[0].fileId, "29900112233")
+
+        let filesJSON = #"{"state":true,"data":[{"cid":"29900112233","n":"子目录"},{"fid":"9001","cid":"29900112233","pc":"ep4k9abc123def456","n":"欢迎.2160p.mkv","s":6203684555,"iv":1}]}"#
+        let files = try Cloud115Service.parseFilesResponse(Data(filesJSON.utf8))
+        XCTAssertEqual(files.count, 2)
+        XCTAssertTrue(files[0].isDirectory)
+        XCTAssertTrue(files[1].isVideo)
+        XCTAssertEqual(files[1].pickCode, "ep4k9abc123def456")
+
+        let videoJSON = #"{"state":true,"file_name":"欢迎.2160p.mkv","play_long":6720,"video_url":"https://v.115.com/hls/master.m3u8?k=123"}"#
+        let resolved = try Cloud115Service.parseVideoStreamResponse(
+            Data(videoJSON.utf8),
+            cookie: "UID=88776655_A1; SEID=xyz",
+            userAgent: Cloud115Service.defaultUserAgent
+        )
+        XCTAssertEqual(resolved.streamURL.absoluteString, "https://v.115.com/hls/master.m3u8?k=123")
+        XCTAssertEqual(resolved.fileName, "欢迎.2160p.mkv")
+        XCTAssertEqual(resolved.headers["Cookie"], "UID=88776655_A1; SEID=xyz")
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

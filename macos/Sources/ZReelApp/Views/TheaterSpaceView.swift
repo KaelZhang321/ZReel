@@ -274,6 +274,14 @@ struct TheaterSpaceView: View {
                         .tint(ZReelTheme.tungsten)
                         .foregroundStyle(ZReelTheme.void)
 
+                        if let magSrc = state.activePlayingSource, magSrc.sourceType == .magnet {
+                            Button("转 115 云离线") {
+                                Task { await state.syncMagnetTo115(magnetURI: magSrc.uri, media: state.activePlayingMedia) }
+                            }
+                            .buttonStyle(.bordered)
+                            .help("将该磁力同步到 115 网盘云离线秒传")
+                        }
+
                         Button("网络 / 代理设置") {
                             state.showingSettings = true
                         }
@@ -604,6 +612,10 @@ struct TheaterSpaceView: View {
                     Text("正在连接 P2P 做种节点与公网 Tracker...")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(ZReelTheme.tungsten)
+                } else if state.activePlayingSource?.sourceType == .cloud115 {
+                    Text("115 云端直链 · \(state.playerEngine.engineName)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(Color.cyan)
                 } else if state.activePlayingSource?.sourceType == .localFile {
                     Text("本地直读 · \(state.playerEngine.engineName)")
                         .font(.system(size: 10.5, design: .monospaced))

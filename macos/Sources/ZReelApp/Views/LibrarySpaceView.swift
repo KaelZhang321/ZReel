@@ -406,6 +406,9 @@ struct LibrarySpaceView: View {
                             quickEmptyAction("打开高级磁力弹窗", icon: "plus.circle") {
                                 state.showingAddMagnetSheet = true
                             }
+                            quickEmptyAction("通过 115 链接播放", icon: "icloud.and.arrow.down") {
+                                state.showingCloud115Sheet = true
+                            }
                             quickEmptyAction("扫描本地电影文件夹", icon: "folder.badge.plus") {
                                 state.pickAndScanLocalDirectory()
                             }
@@ -593,6 +596,30 @@ struct LibrarySpaceView: View {
                     .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
+
+                if let magnetSrc = media.sources.first(where: { $0.sourceType == .magnet }) {
+                    Button {
+                        Task { await state.syncMagnetTo115(magnetURI: magnetSrc.uri, media: media) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if state.isSyncingTo115 {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "icloud.and.arrow.up")
+                            }
+                            Text(state.isSyncingTo115 ? "同步中..." : "同步到 115")
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.cyan)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.cyan.opacity(0.45), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.isSyncingTo115)
+                    .help("将磁力同步到 115 网盘云离线，秒传后自动挂载 115 高速片源")
+                }
 
                 Button {
                     state.toggleFavorite(for: media)
@@ -878,55 +905,83 @@ struct LibrarySpaceView: View {
 
     private func sourceCartridge(media: MediaItem, source: MediaSource) -> some View {
         let isLocal = source.sourceType == .localFile
+        let isCloud115 = source.sourceType == .cloud115
         let localExists = isLocal ? (state.sourceAvailabilityMap[source.uri] ?? source.isAvailable) : true
-        let badgeColor = isLocal ? (localExists ? ZReelTheme.doubanGreen : Color.orange) : ZReelTheme.tungsten
+        let badgeColor: Color = isCloud115
+            ? .cyan
+            : (isLocal ? (localExists ? ZReelTheme.doubanGreen : Color.orange) : ZReelTheme.tungsten)
+        let iconName = isCloud115
+            ? "icloud.fill"
+            : (isLocal ? "internaldrive.fill" : "dot.radiowaves.left.and.right")
+        let statusTag = isCloud115
+            ? "● 115 云端"
+            : (isLocal ? (localExists ? "● 就绪" : "● 离线") : "● 磁力流")
+        let playLabel = isCloud115 ? "▶ 115 播" : (isLocal ? "▶ 播放" : "▶ 秒播")
         let isHovered = hoveredSourceId == source.id
 
-        return Button {
-            state.play(media: media, source: source)
-        } label: {
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(badgeColor.opacity(0.14))
-                    .frame(width: 34, height: 34)
-                    .overlay(
-                        Image(systemName: isLocal ? "internaldrive.fill" : "dot.radiowaves.left.and.right")
-                            .font(.system(size: 14))
-                            .foregroundStyle(badgeColor)
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(badgeColor.opacity(0.3), lineWidth: 1))
+        return HStack(spacing: 6) {
+            Button {
+                state.play(media: media, source: source)
+            } label: {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(badgeColor.opacity(0.14))
+                        .frame(width: 34, height: 34)
+                        .overlay(
+                            Image(systemName: iconName)
+                                .font(.system(size: 14))
+                                .foregroundStyle(badgeColor)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(badgeColor.opacity(0.3), lineWidth: 1))
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(source.displayName)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(ZReelTheme.textPrimary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(source.displayName)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(ZReelTheme.textPrimary)
+                                .lineLimit(1)
+                            Text(statusTag)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(badgeColor)
+                        }
+                        Text(source.technicalSummary)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(ZReelTheme.textSecondary)
                             .lineLimit(1)
-                        Text(isLocal ? (localExists ? "● 就绪" : "● 离线") : "● 磁力流")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(badgeColor)
                     }
-                    Text(source.technicalSummary)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.textSecondary)
-                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    Text(playLabel)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(isHovered ? ZReelTheme.void : badgeColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(isHovered ? badgeColor : badgeColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(badgeColor.opacity(0.45), lineWidth: 1))
                 }
-
-                Spacer(minLength: 4)
-
-                Text(isLocal ? "▶ 播放" : "▶ 秒播")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(isHovered ? ZReelTheme.void : ZReelTheme.tungsten)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(isHovered ? ZReelTheme.tungsten : ZReelTheme.tungsten.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.tungsten.opacity(0.45), lineWidth: 1))
             }
-            .padding(10)
-            .background(isHovered ? ZReelTheme.cartridge : ZReelTheme.cartridge.opacity(0.84), in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).stroke(isHovered ? ZReelTheme.tungsten.opacity(0.48) : ZReelTheme.hairline, lineWidth: 1))
+            .buttonStyle(.plain)
+
+            if source.sourceType == .magnet {
+                Button {
+                    Task { await state.syncMagnetTo115(magnetURI: source.uri, media: media) }
+                } label: {
+                    Image(systemName: "icloud.and.arrow.up")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.cyan)
+                        .frame(width: 28, height: 28)
+                        .background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.cyan.opacity(0.35), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(state.isSyncingTo115)
+                .help("同步此磁力至 115 网盘离线下载")
+            }
         }
-        .buttonStyle(.plain)
+        .padding(10)
+        .background(isHovered ? ZReelTheme.cartridge : ZReelTheme.cartridge.opacity(0.84), in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(isHovered ? badgeColor.opacity(0.48) : ZReelTheme.hairline, lineWidth: 1))
         .onHover { inside in
             withAnimation(.easeOut(duration: 0.14)) {
                 hoveredSourceId = inside ? source.id : nil

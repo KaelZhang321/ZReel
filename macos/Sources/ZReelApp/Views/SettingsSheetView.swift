@@ -77,6 +77,85 @@ struct SettingsSheetView: View {
                         }
                     }
 
+                    // Section 1.5: 115 Cloud Drive Offline Sync & Direct Stream Playback
+                    sectionCard(title: "115 网盘云离线同步与直链播放（Keychain 加密保存）") {
+                        HStack {
+                            Circle()
+                                .fill(state.cloud115Account != nil ? ZReelTheme.doubanGreen : (state.hasCloud115Configured ? ZReelTheme.tungsten : Color.gray))
+                                .frame(width: 8, height: 8)
+                            if let acc = state.cloud115Account {
+                                Text("已连接：\(acc.displayName)\(acc.isVIP ? " · VIP" : "")（UID \(acc.uid)）")
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(ZReelTheme.doubanGreen)
+                            } else if state.hasCloud115Configured {
+                                Text("已保存 Cookie（点击「验证连接」测试登录态）")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ZReelTheme.tungsten)
+                            } else {
+                                Text("未配置（配置后可将磁力一键秒传到 115 并满速播放）")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ZReelTheme.textSecondary)
+                            }
+                            Spacer()
+                            Button("打开 115 面板") {
+                                state.showingSettings = false
+                                state.showingCloud115Sheet = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("115 登录 Cookie（需包含 UID / CID / SEID）")
+                                    .font(.caption)
+                                    .foregroundStyle(ZReelTheme.textSecondary)
+                                Spacer()
+                                Button("粘贴剪贴板") {
+                                    if let raw = NSPasteboard.general.string(forType: .string) {
+                                        state.cloud115Cookie = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                            SecureField("UID=...; CID=...; SEID=...;", text: $state.cloud115Cookie)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11, design: .monospaced))
+
+                            HStack(spacing: 8) {
+                                Text("离线保存目录 CID（选填）")
+                                    .font(.caption)
+                                    .foregroundStyle(ZReelTheme.textSecondary)
+                                TextField("留空使用默认「云下载」目录", text: $state.cloud115TargetCID)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 11, design: .monospaced))
+                            }
+
+                            HStack(spacing: 8) {
+                                Button("验证 115 连接") {
+                                    Task { await state.verifyCloud115Account() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(ZReelTheme.tungsten)
+                                .foregroundStyle(ZReelTheme.void)
+                                .controlSize(.small)
+
+                                Button("打开 115 网页登录") {
+                                    state.open115WebLoginInBrowser()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("从内置浏览器一键同步 Cookie") {
+                                    Task { await state.captureCloud115CookieFromBrowser() }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+
                     // Section 2: Player Keybinding Preset
                     sectionCard(title: "播放器快捷键预设 (VLC / IINA / PotPlayer)") {
                         Picker("快捷键预设", selection: $state.keybindingPreset) {

@@ -31,6 +31,7 @@ public enum SourceType: String, Codable, CaseIterable, Sendable {
     case localFile = "local_file"
     case magnet
     case torrent
+    case cloud115 = "cloud_115"
 }
 
 public enum WatchStatus: String, Codable, CaseIterable, Sendable {
