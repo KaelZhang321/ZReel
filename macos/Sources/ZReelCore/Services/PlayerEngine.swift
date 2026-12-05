@@ -241,6 +241,7 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
     private var activeRemuxed: Bool = false
     private var activeRemuxSourceURL: URL?
     private var activeRemuxHeaders: [String: String] = [:]
+    private var activeRemuxPreferHEVC: Bool = false
     private var activeRemuxOffsetSeconds: Double = 0.0
 
     public override init() {
@@ -270,6 +271,7 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
         activeRemuxed = false
         activeRemuxSourceURL = nil
         activeRemuxHeaders = [:]
+        activeRemuxPreferHEVC = false
         activeRemuxOffsetSeconds = 0.0
         currentURL = url
         externalSubtitleDoc = nil
@@ -284,13 +286,20 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
 
         var effectiveURL = url
         var effectiveHeaders = headers
+        let parsedHint = MediaFilenameParser.parse(suggestedFilename ?? url.lastPathComponent)
+        let preferHEVC = parsedHint.videoCodec == "HEVC"
         if FFmpegRemuxStreamBridge.needsRemux(url: url, suggestedFilename: suggestedFilename),
-           let remuxedURL = try? remuxBridge.startRemuxStream(sourceURL: url, headers: headers) {
+           let remuxedURL = try? remuxBridge.startRemuxStream(
+               sourceURL: url,
+               headers: headers,
+               preferHEVCTag: preferHEVC
+           ) {
             effectiveURL = remuxedURL
             effectiveHeaders = [:]
             activeRemuxed = true
             activeRemuxSourceURL = url
             activeRemuxHeaders = headers
+            activeRemuxPreferHEVC = preferHEVC
             snapshot.hdrMode = "FFmpeg Remux · VideoToolbox"
         }
 
@@ -384,7 +393,8 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
            let remuxedURL = try? remuxBridge.startRemuxStream(
                sourceURL: srcURL,
                startTimeSeconds: clamped,
-               headers: activeRemuxHeaders
+               headers: activeRemuxHeaders,
+               preferHEVCTag: activeRemuxPreferHEVC
            ) {
             activeRemuxOffsetSeconds = clamped
             let item = AVPlayerItem(asset: AVURLAsset(url: remuxedURL))

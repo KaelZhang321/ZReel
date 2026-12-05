@@ -41,13 +41,16 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "udp://tracker.opentrackr.org:1337/announce",
     "http://tracker.opentrackr.org:1337/announce",
-    "udp://open.stealth.si:80/announce",
-    "udp://tracker.torrent.eu.org:451/announce",
-    "udp://exodus.desync.com:6969/announce",
-    "udp://tracker.openbittorrent.com:6969/announce",
     "udp://open.demonii.com:1337/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
     "udp://explodie.org:6969/announce",
     "udp://tracker.tiny-vps.com:6969/announce",
+    "udp://tracker.moeking.me:6969/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "udp://tracker.bitsearch.to:1337/announce",
     "udp://retracker.lanta.me:2710/announce",
     "https://tracker.tamersunion.org:443/announce",
     "https://tracker.gbitt.info:443/announce",
@@ -55,6 +58,52 @@ const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
     "http://tracker.bt4g.com:2095/announce",
     "http://tracker.files.fm:6969/announce",
 ];
+
+fn percent_encode_tracker(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+/// Inject `&tr=` query parameters directly into `magnet:?` URIs because `librqbit 9.1.0`
+/// only consults magnet-embedded `tr=` trackers during initial BEP 9 metadata fetching.
+fn enrich_magnet_with_trackers(magnet: &str, trackers: &[String]) -> String {
+    let trimmed = magnet.trim();
+    if !trimmed.to_ascii_lowercase().starts_with("magnet:?") {
+        return trimmed.to_string();
+    }
+    let existing_lower = trimmed.to_ascii_lowercase();
+    let mut enriched = trimmed.to_string();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for raw in trackers {
+        let tr = raw.trim();
+        if tr.is_empty() {
+            continue;
+        }
+        let lower_raw = tr.to_ascii_lowercase();
+        if !seen.insert(lower_raw.clone()) {
+            continue;
+        }
+        let encoded = percent_encode_tracker(tr);
+        let lower_enc = encoded.to_ascii_lowercase();
+        if existing_lower.contains(&lower_raw) || existing_lower.contains(&lower_enc) {
+            continue;
+        }
+        enriched.push_str("&tr=");
+        enriched.push_str(&encoded);
+    }
+    enriched
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -182,12 +231,6 @@ async fn handle_add_torrent(
         }
     }
 
-    let opts = AddTorrentOptions {
-        overwrite: true,
-        trackers: Some(trackers),
-        ..Default::default()
-    };
-
     let add = if let Some(ref b64) = req.torrent_base64 {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
@@ -198,9 +241,15 @@ async fn handle_add_torrent(
         if trimmed.is_empty() {
             return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
         }
-        AddTorrent::from_url(trimmed.to_string())
+        AddTorrent::from_url(enrich_magnet_with_trackers(trimmed, &trackers))
     } else {
         return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
+    };
+
+    let opts = AddTorrentOptions {
+        overwrite: true,
+        trackers: Some(trackers),
+        ..Default::default()
     };
 
     let added = tokio::time::timeout(
@@ -257,7 +306,7 @@ async fn handle_probe_torrent(
         if trimmed.is_empty() {
             return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
         }
-        AddTorrent::from_url(trimmed.to_string())
+        AddTorrent::from_url(enrich_magnet_with_trackers(trimmed, &trackers))
     } else {
         return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
     };
@@ -645,5 +694,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_file_cast.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn test_enrich_magnet_with_trackers_appends_and_deduplicates() {
+        let bare = "magnet:?xt=urn:btih:08ada5a7a6183aae1e09d831df6748d566095a10";
+        let trackers = vec![
+            "udp://tracker.opentrackr.org:1337/announce".to_string(),
+            "udp://tracker.opentrackr.org:1337/announce".to_string(),
+            "https://tracker.tamersunion.org:443/announce".to_string(),
+        ];
+        let enriched = enrich_magnet_with_trackers(bare, &trackers);
+        assert!(enriched.starts_with(bare));
+        assert!(enriched.contains("&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"));
+        assert!(enriched.contains("&tr=https%3A%2F%2Ftracker.tamersunion.org%3A443%2Fannounce"));
+        assert_eq!(enriched.matches("&tr=").count(), 2);
+
+        // Re-enriching should not duplicate existing trackers
+        let enriched_again = enrich_magnet_with_trackers(&enriched, &trackers);
+        assert_eq!(enriched_again.matches("&tr=").count(), 2);
+
+        // Non-magnet URLs are returned untouched
+        let http_url = "https://example.com/movie.torrent";
+        assert_eq!(enrich_magnet_with_trackers(http_url, &trackers), http_url);
     }
 }

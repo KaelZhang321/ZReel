@@ -59,6 +59,7 @@ struct LibrarySpaceView: View {
             .frame(width: w, height: h)
         }
         .focusable(!state.mediaItems.isEmpty)
+        .focusEffectDisabled()
         .onKeyPress { press in
             handleFilmstripKeyPress(press)
         }

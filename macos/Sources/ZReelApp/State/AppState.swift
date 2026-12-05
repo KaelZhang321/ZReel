@@ -166,6 +166,9 @@ final class AppState {
     var isSavingStreamToDisk: Bool = false
     var deadTorrentStallSeconds: Int = 0
     var deadTorrentWarningMessage: String?
+    var isPreparingStream: Bool = false
+    var streamLoadingStageText: String = ""
+    var streamLoadErrorMessage: String?
 
     // Secure Keychain-Backed Secrets & Preferences
     var tmdbAPIKey: String = KeychainStore.get("tmdbApiKey", legacyUserDefaultsKey: "zreel.tmdbApiKey") {
@@ -234,6 +237,7 @@ final class AppState {
     var sseTask: Task<Void, Never>?
     var pollingTask: Task<Void, Never>?
     var toastTask: Task<Void, Never>?
+    var playbackLaunchTask: Task<Void, Never>?
     var lastSavedProgressTime: Double = 0
 
     init() {

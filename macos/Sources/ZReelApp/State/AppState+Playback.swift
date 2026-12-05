@@ -138,6 +138,9 @@ extension AppState {
     // MARK: - Playback & Episodes
 
     func play(media: MediaItem, source: MediaSource? = nil) {
+        playbackLaunchTask?.cancel()
+        playbackLaunchTask = nil
+
         let targetSource = source ?? media.sources.first
         activePlayingMedia = media
         activePlayingSource = targetSource
@@ -145,19 +148,26 @@ extension AppState {
         activeTorrentStats = nil
         deadTorrentStallSeconds = 0
         deadTorrentWarningMessage = nil
+        streamLoadErrorMessage = nil
         activeEpisodeList = media.episodes
         activeEpisode = media.episodes.first
         onlineSubtitles = []
         activeSpace = .theater
 
         guard let targetSource else {
+            isPreparingStream = false
+            streamLoadingStageText = ""
+            streamLoadErrorMessage = "该影片暂无可播放片源，请先添加本地文件或磁力链接。"
             showToast("该影片暂无可播放片源")
             return
         }
 
         if targetSource.sourceType == .localFile {
+            isPreparingStream = false
+            streamLoadingStageText = ""
             let fileURL = URL(fileURLWithPath: targetSource.uri)
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                streamLoadErrorMessage = "本地文件不存在或外置磁盘未连接：\(fileURL.lastPathComponent)"
                 showToast("本地文件不存在或外置磁盘未连接：\(fileURL.lastPathComponent)")
                 return
             }
@@ -170,8 +180,17 @@ extension AppState {
             markWatchingIfNeeded(media)
             showToast("正在硬解播放：\(media.title)")
         } else {
-            Task { await startMagnetPlayback(media: media, source: targetSource, fileIndexOverride: nil) }
+            isPreparingStream = true
+            streamLoadingStageText = "正在连接 Rust librqbit P2P 流媒体引擎..."
+            playbackLaunchTask = Task {
+                await startMagnetPlayback(media: media, source: targetSource, fileIndexOverride: nil)
+            }
         }
+    }
+
+    func retryActivePlayback() {
+        guard let media = activePlayingMedia else { return }
+        play(media: media, source: activePlayingSource)
     }
 
     func playEpisode(_ episode: Episode) {
@@ -198,18 +217,30 @@ extension AppState {
     }
 
     func startMagnetPlayback(media: MediaItem, source: MediaSource, fileIndexOverride: Int?) async {
+        isPreparingStream = true
+        streamLoadErrorMessage = nil
+
         if !engineConnected {
+            streamLoadingStageText = "正在启动本地 Rust librqbit 引擎..."
             await bootSidecarAndStartPolling()
         }
+        guard !Task.isCancelled else { return }
         guard engineConnected else {
+            isPreparingStream = false
+            streamLoadingStageText = ""
+            streamLoadErrorMessage = "Rust librqbit 引擎未启动，无法边下边播。请点击「重新连接」或重启引擎。"
             showToast("Rust librqbit 引擎未启动，无法边下边播")
             return
         }
 
-        showToast("正在向 librqbit 提交磁力并建立 HTTP 206 流...")
+        streamLoadingStageText = "正在拉取活跃公网 Tracker 节点..."
+        let liveTrackers = await DynamicTrackerService.shared.activeTrackers()
+        guard !Task.isCancelled else { return }
+
+        streamLoadingStageText = "正在通过 IPv4 DHT 与 \(liveTrackers.count) 个 Tracker 连接做种节点并拉取元数据（最多 45 秒）..."
         do {
-            let liveTrackers = await DynamicTrackerService.shared.activeTrackers()
             let resp = try await sidecarClient.submitMagnet(source.uri, trackers: liveTrackers)
+            guard !Task.isCancelled else { return }
             self.activeTorrentInfoHash = resp.infoHash
             self.activeTorrentStats = resp
 
@@ -233,11 +264,23 @@ extension AppState {
                 headers["Authorization"] = "Bearer \(sidecarClient.bearerToken)"
             }
             let suggestedName = resp.files.first(where: { $0.index == fileIdx })?.name ?? resp.name
+            self.isPreparingStream = false
+            self.streamLoadingStageText = ""
+            self.streamLoadErrorMessage = nil
             playerEngine.load(url: streamURL, headers: headers, suggestedFilename: suggestedName)
             markWatchingIfNeeded(media)
-            showToast("librqbit 流通道已建立：\(resp.name)（\(resp.peers) Peers）")
+            showToast("流通道已建立：\(resp.name)（\(resp.peers) Peers）")
         } catch {
-            showToast("磁力起播失败：\(error.localizedDescription)")
+            guard !Task.isCancelled else { return }
+            self.isPreparingStream = false
+            self.streamLoadingStageText = ""
+            let detail = error.localizedDescription
+            if detail.contains("timeout") || detail.contains("45秒") || detail.contains("timed out") {
+                self.streamLoadErrorMessage = "45 秒内未从公网 DHT / Tracker 获取到有效做种数据（可能原因：当前磁力冷门断种，或 Clash/VPN 代理节点拦截了 BitTorrent/P2P 流量）。建议：将 ZReel/BT 设为代理直连（DIRECT）、或在设置中配置支持 P2P 的代理 / 更换高健康度磁力源。"
+            } else {
+                self.streamLoadErrorMessage = "磁力流建立失败：\(detail)"
+            }
+            showToast("磁力起播失败：\(detail)")
         }
     }
 
@@ -561,9 +604,14 @@ extension AppState {
     }
 
     func closeMiniStage() {
+        playbackLaunchTask?.cancel()
+        playbackLaunchTask = nil
         persistPlaybackProgress(currentTime: playerSnapshot.currentTime, duration: playerSnapshot.duration)
         playerEngine.pause()
         isPlaying = false
+        isPreparingStream = false
+        streamLoadingStageText = ""
+        streamLoadErrorMessage = nil
         activePlayingMedia = nil
         activePlayingSource = nil
         activeTorrentInfoHash = nil

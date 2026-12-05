@@ -137,6 +137,7 @@ struct TheaterSpaceView: View {
         }
         .background(Color(hex: "#040507"))
         .focusable()
+        .focusEffectDisabled()
         .onKeyPress { press in
             bumpHUDActivity()
             if press.key == .leftArrow {
@@ -151,6 +152,12 @@ struct TheaterSpaceView: View {
             return .ignored
         }
         .onChange(of: state.isPlaying) { _, _ in
+            bumpHUDActivity()
+        }
+        .onChange(of: state.isPreparingStream) { _, _ in
+            bumpHUDActivity()
+        }
+        .onChange(of: state.streamLoadErrorMessage) { _, _ in
             bumpHUDActivity()
         }
         .onChange(of: showingDLNAPopover) { _, _ in
@@ -169,6 +176,8 @@ struct TheaterSpaceView: View {
         }
         hudHideTask?.cancel()
         guard state.isPlaying,
+              !state.isPreparingStream,
+              state.streamLoadErrorMessage == nil,
               (state.activePlayingSource != nil || state.activeEpisode != nil),
               !showingDLNAPopover,
               !isHoveringControls else {
@@ -178,7 +187,11 @@ struct TheaterSpaceView: View {
             try? await Task.sleep(for: .seconds(3.0))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard state.isPlaying, !showingDLNAPopover, !isHoveringControls else { return }
+                guard state.isPlaying,
+                      !state.isPreparingStream,
+                      state.streamLoadErrorMessage == nil,
+                      !showingDLNAPopover,
+                      !isHoveringControls else { return }
                 withAnimation(.easeInOut(duration: 0.45)) {
                     isHUDVisible = false
                 }
@@ -224,21 +237,114 @@ struct TheaterSpaceView: View {
                 }
             }
 
-            if snap.isBuffering && (state.activePlayingSource != nil || state.activeEpisode != nil) {
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.regular)
-                        .tint(ZReelTheme.tungsten)
-                    Text(state.activeTorrentStats != nil ? "librqbit 正在拉取片头分片 (Peers: \(state.activeTorrentStats?.peers ?? 0))..." : "正在缓冲媒体流...")
-                        .font(.system(size: 11.5, design: .monospaced))
+            if let streamErr = state.streamLoadErrorMessage {
+                VStack(spacing: 12) {
+                    Label("无法建立磁力播放流", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(ZReelTheme.tungsten)
+                    Text(streamErr)
+                        .font(.system(size: 12))
                         .foregroundStyle(ZReelTheme.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(ZReelTheme.void.opacity(0.78), in: Capsule())
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 440)
+                    HStack(spacing: 10) {
+                        Button("重新连接") {
+                            state.retryActivePlayback()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZReelTheme.tungsten)
+                        .foregroundStyle(ZReelTheme.void)
+
+                        Button("网络 / 代理设置") {
+                            state.showingSettings = true
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button("返回放映室") {
+                            state.streamLoadErrorMessage = nil
+                            state.activeSpace = .library
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
+                .padding(20)
+                .background(ZReelTheme.surface.opacity(0.94), in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.tungsten.opacity(0.5), lineWidth: 1))
+                .shadow(color: .black.opacity(0.6), radius: 24)
+            } else if state.isPreparingStream || (snap.isBuffering && state.deadTorrentWarningMessage == nil && snap.errorMessage == nil && (state.activePlayingSource != nil || state.activeEpisode != nil)) {
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(ZReelTheme.tungsten)
+                        Text(media?.title ?? "正在准备放映")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(ZReelTheme.textPrimary)
+                            .lineLimit(1)
+                    }
+
+                    Text(
+                        state.isPreparingStream
+                            ? (state.streamLoadingStageText.isEmpty ? "正在连接 P2P 引擎与做种节点..." : state.streamLoadingStageText)
+                            : (state.activeTorrentStats != nil
+                                ? "HTTP 206 流已连通，正在优先拉取片头关键帧并缓冲首帧..."
+                                : "正在缓冲媒体流...")
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 400)
+
+                    if let torrent = state.activeTorrentStats {
+                        VStack(spacing: 6) {
+                            ProgressView(value: min(1.0, max(0.0, torrent.progressRatio)))
+                                .progressViewStyle(.linear)
+                                .tint(ZReelTheme.tungsten)
+                                .frame(width: 320)
+
+                            HStack(spacing: 12) {
+                                Label("↓ \(torrent.formattedDownloadSpeed)", systemImage: "arrow.down.circle.fill")
+                                    .foregroundStyle(torrent.downloadBytesPerSec > 0 ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)
+                                Text("\(torrent.peers) Peers（做种 \(torrent.seeders)）")
+                                    .foregroundStyle(ZReelTheme.textSecondary)
+                                Text(String(format: "%.1f%%", torrent.progressRatio * 100))
+                                    .foregroundStyle(ZReelTheme.tungsten)
+                            }
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+
+                            Text("已缓存 \(ByteCountFormatter.string(fromByteCount: torrent.progressBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: torrent.totalBytes, countStyle: .file))")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(ZReelTheme.textMuted)
+                        }
+                    } else if state.isPreparingStream {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(ZReelTheme.tungsten)
+                            .frame(width: 280)
+
+                        HStack(spacing: 10) {
+                            Text("IPv4 DHT + 公网 Tracker 并行握手中")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(ZReelTheme.textMuted)
+                            Button("取消") {
+                                state.playbackLaunchTask?.cancel()
+                                state.isPreparingStream = false
+                                state.streamLoadingStageText = ""
+                                state.activeSpace = .library
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 18)
+                .background(ZReelTheme.surface.opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.tungsten.opacity(0.35), lineWidth: 1))
+                .shadow(color: .black.opacity(0.55), radius: 22)
             }
 
-            if let warn = state.deadTorrentWarningMessage {
+            if state.streamLoadErrorMessage == nil, let warn = state.deadTorrentWarningMessage {
                 VStack(spacing: 10) {
                     Label("P2P 死种 / 无速度熔断提示", systemImage: "bolt.slash.fill")
                         .font(.system(size: 13, weight: .bold))
@@ -265,8 +371,8 @@ struct TheaterSpaceView: View {
                 .padding(16)
                 .background(ZReelTheme.void.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(ZReelTheme.tungsten.opacity(0.55), lineWidth: 1))
-            } else if let err = snap.errorMessage {
-                VStack(spacing: 8) {
+            } else if state.streamLoadErrorMessage == nil, let err = snap.errorMessage {
+                VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 26))
                         .foregroundStyle(ZReelTheme.tungsten)
@@ -275,6 +381,18 @@ struct TheaterSpaceView: View {
                         .foregroundStyle(ZReelTheme.textPrimary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
+                    HStack(spacing: 10) {
+                        Button("重新连接") {
+                            state.retryActivePlayback()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZReelTheme.tungsten)
+                        .foregroundStyle(ZReelTheme.void)
+                        Button("返回放映室") {
+                            state.activeSpace = .library
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
                 .padding(16)
                 .background(ZReelTheme.void.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
@@ -454,9 +572,13 @@ struct TheaterSpaceView: View {
                 }
                 Spacer()
                 if let torrent = state.activeTorrentStats {
-                    Text("librqbit [\(torrent.state)] · ↓ \(torrent.formattedDownloadSpeed) · \(torrent.peers) Peers · \(Int(torrent.progressRatio * 100))%")
+                    Text("librqbit [\(torrent.state)] · ↓ \(torrent.formattedDownloadSpeed) · \(torrent.peers) Peers · 已缓存 \(String(format: "%.1f%%", torrent.progressRatio * 100))")
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.doubanGreen)
+                        .foregroundStyle(torrent.downloadBytesPerSec > 0 || torrent.finished ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)
+                } else if state.isPreparingStream {
+                    Text("正在连接 P2P 做种节点与公网 Tracker...")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.tungsten)
                 } else if state.activePlayingSource?.sourceType == .localFile {
                     Text("本地直读 · \(state.playerEngine.engineName)")
                         .font(.system(size: 10.5, design: .monospaced))

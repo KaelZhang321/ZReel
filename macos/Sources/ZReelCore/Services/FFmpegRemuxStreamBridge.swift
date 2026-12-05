@@ -67,7 +67,8 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
     public func startRemuxStream(
         sourceURL: URL,
         startTimeSeconds: Double = 0,
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        preferHEVCTag: Bool = false
     ) throws -> URL {
         stop()
 
@@ -102,7 +103,8 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
                 ffmpegURL: ffmpegURL,
                 sourceURL: sourceURL,
                 startTimeSeconds: startTimeSeconds,
-                headers: headers
+                headers: headers,
+                preferHEVCTag: preferHEVCTag
             )
         }
 
@@ -142,7 +144,8 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
         ffmpegURL: URL,
         sourceURL: URL,
         startTimeSeconds: Double,
-        headers: [String: String]
+        headers: [String: String],
+        preferHEVCTag: Bool
     ) {
         connection.start(queue: queue)
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, error in
@@ -175,10 +178,50 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
                     ffmpegURL: ffmpegURL,
                     sourceURL: sourceURL,
                     startTimeSeconds: startTimeSeconds,
-                    headers: headers
+                    headers: headers,
+                    preferHEVCTag: preferHEVCTag
                 )
             })
         }
+    }
+
+    private static func probeIsHEVC(ffmpegURL: URL, sourceURL: URL, headers: [String: String]) -> Bool {
+        let ffprobeURL = ffmpegURL.deletingLastPathComponent().appendingPathComponent("ffprobe")
+        guard FileManager.default.isExecutableFile(atPath: ffprobeURL.path) else { return false }
+
+        let proc = Process()
+        proc.executableURL = ffprobeURL
+        var args = ["-v", "error", "-analyzeduration", "2000000", "-probesize", "2000000"]
+        if !sourceURL.isFileURL && !headers.isEmpty {
+            let headerBlob = headers.map { "\($0.key): \($0.value)" }.joined(separator: "\r\n") + "\r\n"
+            args += ["-headers", headerBlob]
+        }
+        args += [
+            "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name",
+            "-of", "default=nw=1:nk=1",
+            sourceURL.isFileURL ? sourceURL.path : sourceURL.absoluteString
+        ]
+        proc.arguments = args
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+
+        let done = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in done.signal() }
+        do {
+            try proc.run()
+        } catch {
+            return false
+        }
+        if done.wait(timeout: .now() + 3.0) == .timedOut {
+            if proc.isRunning { proc.terminate() }
+            return false
+        }
+        let output = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        return output == "hevc" || output == "h265"
     }
 
     private func streamFFmpegOutput(
@@ -186,8 +229,11 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
         ffmpegURL: URL,
         sourceURL: URL,
         startTimeSeconds: Double,
-        headers: [String: String]
+        headers: [String: String],
+        preferHEVCTag: Bool
     ) {
+        let useHEVCTag = preferHEVCTag || Self.probeIsHEVC(ffmpegURL: ffmpegURL, sourceURL: sourceURL, headers: headers)
+
         let process = Process()
         process.executableURL = ffmpegURL
 
@@ -206,6 +252,11 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
             "-map", "0:v:0",
             "-map", "0:a:0?",
             "-c:v", "copy",
+        ]
+        if useHEVCTag {
+            args += ["-tag:v", "hvc1"]
+        }
+        args += [
             "-c:a", "aac",
             "-b:a", "256k",
             "-ac", "2",

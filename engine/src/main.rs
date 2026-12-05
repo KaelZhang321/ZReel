@@ -132,6 +132,8 @@ async fn main() -> anyhow::Result<()> {
             download_bps: download_limit.and_then(NonZeroU32::new),
             upload_bps: upload_limit.and_then(NonZeroU32::new),
         };
+        // Prefer IPv4 on macOS so Fake-IP / TUN VPNs (e.g. Clash 198.18.x.x) & IPv4 UDP trackers/DHT connect reliably.
+        opts.ipv4_only = true;
         opts.fastresume = true;
         opts
     };
