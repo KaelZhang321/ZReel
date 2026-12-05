@@ -57,6 +57,7 @@ public struct Cloud115OfflineTask: Identifiable, Equatable, Sendable {
     /// 115 status codes: 0 = downloading, 1 = failed/illegal, 2 = completed
     public let status: Int
     public let fileId: String
+    public let wpPathId: String
     public let deleteFileId: String
     public let addTime: Int64
 
@@ -81,6 +82,7 @@ public struct Cloud115OfflineTask: Identifiable, Equatable, Sendable {
         percentDone: Double,
         status: Int,
         fileId: String,
+        wpPathId: String = "",
         deleteFileId: String = "",
         addTime: Int64 = 0
     ) {
@@ -90,6 +92,7 @@ public struct Cloud115OfflineTask: Identifiable, Equatable, Sendable {
         self.percentDone = percentDone
         self.status = status
         self.fileId = fileId
+        self.wpPathId = wpPathId
         self.deleteFileId = deleteFileId
         self.addTime = addTime
     }
@@ -340,6 +343,7 @@ public actor Cloud115Service {
             let pct = doubleValue(item["percentDone"])
             let status = Int(int64Value(item["status"]))
             let fileId = stringValue(item["file_id"])
+            let wpPathId = stringValue(item["wp_path_id"])
             let delId = stringValue(item["delete_file_id"])
             let addTime = int64Value(item["add_time"])
             return Cloud115OfflineTask(
@@ -349,6 +353,7 @@ public actor Cloud115Service {
                 percentDone: pct,
                 status: status,
                 fileId: fileId,
+                wpPathId: wpPathId,
                 deleteFileId: delId,
                 addTime: addTime
             )
@@ -585,22 +590,87 @@ public actor Cloud115Service {
         return try Self.parseFilesResponse(data)
     }
 
-    /// Finds the largest playable video file inside a completed 115 offline task's target folder (recursing up to 2 levels).
+    public func searchFiles(
+        keyword: String,
+        cookie: String,
+        userAgent: String = Cloud115Service.defaultUserAgent
+    ) async throws -> [Cloud115FileItem] {
+        let cleanedCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedCookie.isEmpty, !q.isEmpty else { return [] }
+        var comps = URLComponents(string: "https://webapi.115.com/files/search")!
+        comps.queryItems = [
+            URLQueryItem(name: "search_value", value: q),
+            URLQueryItem(name: "fc_mix", value: "0"),
+            URLQueryItem(name: "limit", value: "30"),
+            URLQueryItem(name: "offset", value: "0"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        var req = makeRequest(url: comps.url!, cookie: cleanedCookie, userAgent: userAgent)
+        req.timeoutInterval = 12.0
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            return []
+        }
+        return (try? Self.parseFilesResponse(data)) ?? []
+    }
+
+    /// Finds the largest playable video file for a completed 115 offline task.
+    /// Supports both multi-file folder torrents (`file_id` is a folder CID) AND single-file torrents
+    /// (`file_id` is the file's own FID inside `wp_path_id` / 云下载).
     public func findPrimaryVideoFile(
         forTask task: Cloud115OfflineTask,
         cookie: String,
         userAgent: String = Cloud115Service.defaultUserAgent
     ) async throws -> Cloud115FileItem? {
-        guard !task.fileId.isEmpty else { return nil }
-        let topFiles = try await listFiles(inFolderCID: task.fileId, cookie: cookie, userAgent: userAgent)
-        if let best = topFiles.filter(\.isVideo).max(by: { $0.sizeBytes < $1.sizeBytes }) {
-            return best
-        }
-        // Check one nested folder level (common for movie releases inside subfolders)
-        for subDir in topFiles.filter(\.isDirectory).prefix(3) {
-            if let nested = try? await listFiles(inFolderCID: subDir.fileId, cookie: cookie, userAgent: userAgent),
-               let best = nested.filter(\.isVideo).max(by: { $0.sizeBytes < $1.sizeBytes }) {
+        // Tier 1: Treat task.fileId as a folder CID (multi-file torrent)
+        if !task.fileId.isEmpty,
+           let topFiles = try? await listFiles(inFolderCID: task.fileId, cookie: cookie, userAgent: userAgent),
+           !topFiles.isEmpty {
+            if let best = topFiles.filter(\.isVideo).max(by: { $0.sizeBytes < $1.sizeBytes }) {
                 return best
+            }
+            for subDir in topFiles.filter(\.isDirectory).prefix(3) {
+                if let nested = try? await listFiles(inFolderCID: subDir.fileId, cookie: cookie, userAgent: userAgent),
+                   let best = nested.filter(\.isVideo).max(by: { $0.sizeBytes < $1.sizeBytes }) {
+                    return best
+                }
+            }
+        }
+
+        // Tier 2: Single-file torrent where task.fileId is a file FID inside task.wpPathId (e.g. 云下载)
+        let parentCID = task.wpPathId.isEmpty ? "0" : task.wpPathId
+        if let parentFiles = try? await listFiles(inFolderCID: parentCID, cookie: cookie, userAgent: userAgent) {
+            if !task.fileId.isEmpty,
+               let exact = parentFiles.first(where: { !$0.isDirectory && $0.fileId == task.fileId }) {
+                return exact
+            }
+            if let byName = parentFiles.first(where: { $0.isVideo && $0.name.localizedCaseInsensitiveContains(task.name) }) {
+                return byName
+            }
+            // If task landed in a subfolder with matching name inside wpPathId
+            if let matchedDir = parentFiles.first(where: { $0.isDirectory && ($0.fileId == task.fileId || $0.name == task.name) }),
+               let dirFiles = try? await listFiles(inFolderCID: matchedDir.fileId, cookie: cookie, userAgent: userAgent),
+               let best = dirFiles.filter(\.isVideo).max(by: { $0.sizeBytes < $1.sizeBytes }) {
+                return best
+            }
+        }
+
+        // Tier 3: Search by filename / parsed clean title in 115 drive
+        let searchTerms = [
+            URL(fileURLWithPath: task.name).deletingPathExtension().lastPathComponent,
+            MediaFilenameParser.parse(task.name).cleanTitle
+        ].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        for term in searchTerms {
+            if let hits = try? await searchFiles(keyword: term, cookie: cookie, userAgent: userAgent) {
+                if !task.fileId.isEmpty,
+                   let exact = hits.first(where: { $0.isVideo && $0.fileId == task.fileId }) {
+                    return exact
+                }
+                if let best = hits.filter(\.isVideo).max(by: { $0.sizeBytes < $1.sizeBytes }) {
+                    return best
+                }
             }
         }
         return nil

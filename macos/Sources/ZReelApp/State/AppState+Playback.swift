@@ -147,11 +147,29 @@ extension AppState {
 
     // MARK: - Playback & Episodes
 
+    /// Picks the fastest available source automatically:
+    /// 1. Available local file -> 2. 115 Cloud Drive stream -> 3. Torrent -> 4. Magnet P2P
+    func preferredSource(for media: MediaItem) -> MediaSource? {
+        if let local = media.sources.first(where: {
+            $0.sourceType == .localFile && FileManager.default.fileExists(atPath: $0.uri)
+        }) {
+            return local
+        }
+        if let cloud115 = media.sources.first(where: { $0.sourceType == .cloud115 }) {
+            return cloud115
+        }
+        if let torrent = media.sources.first(where: { $0.sourceType == .torrent }) {
+            return torrent
+        }
+        return media.sources.first
+    }
+
     func play(media: MediaItem, source: MediaSource? = nil) {
         playbackLaunchTask?.cancel()
         playbackLaunchTask = nil
 
-        let targetSource = source ?? media.sources.first
+        let explicitSourceSelection = (source != nil)
+        let targetSource = source ?? preferredSource(for: media)
         activePlayingMedia = media
         activePlayingSource = targetSource
         activeTorrentInfoHash = nil
@@ -198,8 +216,19 @@ extension AppState {
             }
         } else {
             isPreparingStream = true
-            streamLoadingStageText = "正在连接 Rust librqbit P2P 流媒体引擎..."
+            let shouldCheck115First = !explicitSourceSelection && targetSource.sourceType == .magnet && hasCloud115Configured
+            streamLoadingStageText = shouldCheck115First
+                ? "正在检查 115 网盘是否已离线秒传完成..."
+                : "正在连接 Rust librqbit P2P 流媒体引擎..."
             playbackLaunchTask = Task {
+                if shouldCheck115First,
+                   let cloudSrc = await tryResolveCompleted115Source(for: media, magnetSource: targetSource) {
+                    guard !Task.isCancelled else { return }
+                    self.activePlayingSource = cloudSrc
+                    await startCloud115Playback(media: media, source: cloudSrc)
+                    return
+                }
+                guard !Task.isCancelled else { return }
                 await startMagnetPlayback(media: media, source: targetSource, fileIndexOverride: nil)
             }
         }

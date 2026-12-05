@@ -583,7 +583,22 @@ public final class LibraryDatabase: @unchecked Sendable {
 
     private func fetchAllSourcesMap() throws -> [String: [MediaSource]] {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT id, media_id, source_type, display_name, uri, info_hash, file_index, file_size, resolution, dynamic_range, video_codec, audio_codec, has_zh_sub, peers_count, is_available FROM media_sources;", -1, &stmt, nil) == SQLITE_OK else {
+        guard sqlite3_prepare_v2(
+            db,
+            """
+            SELECT id, media_id, source_type, display_name, uri, info_hash, file_index, file_size, resolution, dynamic_range, video_codec, audio_codec, has_zh_sub, peers_count, is_available
+            FROM media_sources
+            ORDER BY CASE source_type
+                WHEN 'local_file' THEN 0
+                WHEN 'cloud_115' THEN 1
+                WHEN 'torrent' THEN 2
+                ELSE 3
+            END ASC, file_size DESC;
+            """,
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK else {
             throw ZReelError.sqlExecutionFailed(lastError())
         }
         defer { sqlite3_finalize(stmt) }
@@ -915,7 +930,23 @@ public final class LibraryDatabase: @unchecked Sendable {
 
     private func fetchSources(mediaId: String) throws -> [MediaSource] {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT id, source_type, display_name, uri, info_hash, file_index, file_size, resolution, dynamic_range, video_codec, audio_codec, has_zh_sub, peers_count, is_available FROM media_sources WHERE media_id = ?;", -1, &stmt, nil) == SQLITE_OK else {
+        guard sqlite3_prepare_v2(
+            db,
+            """
+            SELECT id, source_type, display_name, uri, info_hash, file_index, file_size, resolution, dynamic_range, video_codec, audio_codec, has_zh_sub, peers_count, is_available
+            FROM media_sources
+            WHERE media_id = ?
+            ORDER BY CASE source_type
+                WHEN 'local_file' THEN 0
+                WHEN 'cloud_115' THEN 1
+                WHEN 'torrent' THEN 2
+                ELSE 3
+            END ASC, file_size DESC;
+            """,
+            -1,
+            &stmt,
+            nil
+        ) == SQLITE_OK else {
             throw ZReelError.sqlExecutionFailed(lastError())
         }
         defer { sqlite3_finalize(stmt) }

@@ -92,15 +92,20 @@ extension AppState {
             )
             showToast(result.message)
 
-            // Wait briefly and check if 115 cloud instant-cached (秒传) the magnet
-            try? await Task.sleep(for: .seconds(1.5))
-            if let tasks = try? await Cloud115Service.shared.fetchOfflineTasks(
-                cookie: cloud115Cookie,
-                page: 1,
-                userAgent: cloud115UserAgent
-            ) {
+            // Poll up to 3 times (1.2s, 2.5s, 4.0s) to catch 115 cloud instant-cache (秒传)
+            let targetHash = (result.infoHash ?? MediaFilenameParser.extractInfoHash(from: magnetURI) ?? "").lowercased()
+            let waitSchedule: [Double] = [1.2, 2.5, 4.0]
+            var attachedFile: Cloud115FileItem?
+
+            for delay in waitSchedule {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let tasks = try? await Cloud115Service.shared.fetchOfflineTasks(
+                    cookie: cloud115Cookie,
+                    page: 1,
+                    userAgent: cloud115UserAgent
+                ) else { continue }
                 self.cloud115OfflineTasks = tasks
-                let targetHash = (result.infoHash ?? MediaFilenameParser.extractInfoHash(from: magnetURI) ?? "").lowercased()
+
                 if let matched = tasks.first(where: { !$0.infoHash.isEmpty && $0.infoHash.lowercased() == targetHash }),
                    matched.isCompleted,
                    let videoFile = try? await Cloud115Service.shared.findPrimaryVideoFile(
@@ -109,30 +114,74 @@ extension AppState {
                        userAgent: cloud115UserAgent
                    ),
                    !videoFile.pickCode.isEmpty {
-                    if let targetMedia = media {
-                        attachCloud115Source(
-                            to: targetMedia,
-                            pickCode: videoFile.pickCode,
-                            fileName: videoFile.name,
-                            sizeBytes: videoFile.sizeBytes
-                        )
-                        showToast("115 秒传完成！已为《\(targetMedia.title)》挂载 115 高速片源，点击即可播放")
-                    } else {
-                        showToast("115 秒传完成：\(videoFile.name)（可在「115 网盘」面板一键播放）")
-                    }
+                    attachedFile = videoFile
+                    break
                 }
+            }
+
+            if let videoFile = attachedFile {
+                if let targetMedia = media {
+                    _ = attachCloud115Source(
+                        to: targetMedia,
+                        pickCode: videoFile.pickCode,
+                        fileName: videoFile.name,
+                        sizeBytes: videoFile.sizeBytes
+                    )
+                    showToast("115 秒传完成！已为《\(targetMedia.title)》挂载 115 优先片源，点击放映即享满速")
+                } else {
+                    showToast("115 秒传完成：\(videoFile.name)（可在「115」面板一键播放）")
+                }
+            } else {
+                showToast("已推送到 115 离线下载，完成后点击「立即放映」将自动优先通过 115 播放")
             }
         } catch {
             showToast("同步到 115 失败：\(error.localizedDescription)")
         }
     }
 
+    /// On-demand check before P2P playback: if the user already synced this magnet to 115 and
+    /// 115 cloud offline has completed, automatically attach & return the `.cloud115` source so
+    /// clicking "立即放映" seamlessly plays via 115 high-speed stream!
+    func tryResolveCompleted115Source(for media: MediaItem, magnetSource: MediaSource) async -> MediaSource? {
+        guard hasCloud115Configured else { return nil }
+        let targetHash = (magnetSource.infoHash ?? MediaFilenameParser.extractInfoHash(from: magnetSource.uri) ?? "").lowercased()
+        guard !targetHash.isEmpty else { return nil }
+
+        guard let tasks = try? await Cloud115Service.shared.fetchOfflineTasks(
+            cookie: cloud115Cookie,
+            page: 1,
+            userAgent: cloud115UserAgent
+        ) else {
+            return nil
+        }
+        self.cloud115OfflineTasks = tasks
+
+        guard let matched = tasks.first(where: { !$0.infoHash.isEmpty && $0.infoHash.lowercased() == targetHash }),
+              matched.isCompleted,
+              let videoFile = try? await Cloud115Service.shared.findPrimaryVideoFile(
+                  forTask: matched,
+                  cookie: cloud115Cookie,
+                  userAgent: cloud115UserAgent
+              ),
+              !videoFile.pickCode.isEmpty else {
+            return nil
+        }
+
+        return attachCloud115Source(
+            to: media,
+            pickCode: videoFile.pickCode,
+            fileName: videoFile.name,
+            sizeBytes: videoFile.sizeBytes
+        )
+    }
+
+    @discardableResult
     func attachCloud115Source(
         to media: MediaItem,
         pickCode: String,
         fileName: String,
         sizeBytes: Int64
-    ) {
+    ) -> MediaSource {
         let parsed = MediaFilenameParser.parse(fileName)
         let uri = Cloud115Service.canonicalPickCodeURI(pickCode)
         let sizeTag = sizeBytes > 0 ? " · \(ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file))" : ""
@@ -156,6 +205,7 @@ extension AppState {
         updated.sources.insert(cloudSrc, at: 0)
         try? database?.upsertMediaItem(updated)
         reloadLibrary()
+        return cloudSrc
     }
 
     // MARK: - Offline Tasks & Cloud File Browser

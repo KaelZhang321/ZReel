@@ -929,11 +929,26 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(addRes.name, "欢迎.2160p.mkv")
 
         // 4. Offline tasks & directory files & HLS stream decoding
-        let tasksJSON = #"{"state":true,"tasks":[{"info_hash":"82ec667f57e140f4fea20e077083d8d5625b187f","name":"欢迎.2160p","size":6203684555,"percentDone":100,"status":2,"file_id":"29900112233"}]}"#
+        let tasksJSON = #"{"state":true,"tasks":[{"info_hash":"82ec667f57e140f4fea20e077083d8d5625b187f","name":"欢迎.2160p","size":6203684555,"percentDone":100,"status":2,"file_id":"29900112233","wp_path_id":"18800012345"}]}"#
         let tasks = try Cloud115Service.parseOfflineTasksResponse(Data(tasksJSON.utf8))
         XCTAssertEqual(tasks.count, 1)
         XCTAssertTrue(tasks[0].isCompleted)
         XCTAssertEqual(tasks[0].fileId, "29900112233")
+        XCTAssertEqual(tasks[0].wpPathId, "18800012345")
+
+        // 5. Verify SQLite orders cloud_115 sources ahead of magnet sources even when inserted later
+        let db = try LibraryDatabase(path: ":memory:")
+        let item = MediaItem(
+            id: "prio-test-1",
+            title: "Priority Test",
+            sources: [
+                MediaSource(id: "src-mag", mediaId: "prio-test-1", sourceType: .magnet, displayName: "Magnet", uri: "magnet:?xt=urn:btih:82ec667f57e140f4fea20e077083d8d5625b187f", fileSize: 6_000_000_000),
+                MediaSource(id: "src-115", mediaId: "prio-test-1", sourceType: .cloud115, displayName: "115", uri: "115://pickcode/ep4k9abc123def456", fileSize: 6_000_000_000)
+            ]
+        )
+        try db.upsertMediaItem(item)
+        let fetched = try XCTUnwrap(try db.fetchAllMedia().first)
+        XCTAssertEqual(fetched.sources.map(\.sourceType), [.cloud115, .magnet])
 
         let filesJSON = #"{"state":true,"data":[{"cid":"29900112233","n":"子目录"},{"fid":"9001","cid":"29900112233","pc":"ep4k9abc123def456","n":"欢迎.2160p.mkv","s":6203684555,"iv":1}]}"#
         let files = try Cloud115Service.parseFilesResponse(Data(filesJSON.utf8))

@@ -582,20 +582,27 @@ struct LibrarySpaceView: View {
             }
 
             FlowLayout(spacing: 8, rowSpacing: 8) {
+                let bestSrc = state.preferredSource(for: media)
+                let prefer115 = bestSrc?.sourceType == .cloud115
                 Button {
                     state.play(media: media)
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: "play.fill")
-                        Text(media.activity.formattedProgress.map { "继续播放 \($0)" } ?? "立即放映")
+                        Image(systemName: prefer115 ? "icloud.and.arrow.down.fill" : "play.fill")
+                        if let progress = media.activity.formattedProgress {
+                            Text(prefer115 ? "115 继续播放 \(progress)" : "继续播放 \(progress)")
+                        } else {
+                            Text(prefer115 ? "115 高速放映" : "立即放映")
+                        }
                     }
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(ZReelTheme.void)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8.5)
-                    .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
+                    .background(prefer115 ? Color.cyan : ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
+                .help(prefer115 ? "优先使用 115 网盘高速云端片流播放" : "按最优片源优先级开始放映（本地 > 115 云端 > 磁力 P2P）")
 
                 if let magnetSrc = media.sources.first(where: { $0.sourceType == .magnet }) {
                     Button {
