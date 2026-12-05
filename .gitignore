@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+*.swp
+*~
+
+# Swift / Xcode
+macos/.build/
+macos/.swiftpm/
+macos/dist/
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+
+# Rust
+engine/target/
+
+# Databases & Local Caches
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+.env
+.env.local

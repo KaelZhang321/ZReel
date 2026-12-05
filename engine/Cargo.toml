@@ -1,0 +1,11 @@
+[package]
+name = "zreel-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform Rust BitTorrent HTTP 206 Range streaming sidecar for ZReel"
+license = "MIT"
+
+[dependencies]
+# Phase 1 MVP: Enable librqbit for full DHT/PEX/Tracker sequential torrent streaming
+# librqbit = "8"
+# tokio = { version = "1", features = ["full"] }

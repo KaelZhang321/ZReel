@@ -1,0 +1,2209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ZReel — 暗房胶片 × 悬浮磁力指挥舱 交互原型</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--background, #0e1015);
+    color: var(--foreground, #f4f5f7);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
+    padding: 14px;
+    line-height: 1.45;
+  }
+
+  .proto-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .proto-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground, #f4f5f7);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .proto-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--secondary, rgba(255,255,255,0.08));
+    color: var(--muted-foreground, #9ca3b5);
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+  }
+  .proto-hints {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3b5);
+  }
+  .proto-hints span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .proto-kbd {
+    font-family: var(--font-mono, "SF Mono", ui-monospace, monospace);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--muted, rgba(255,255,255,0.08));
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    color: var(--foreground, #e5e7eb);
+  }
+
+  /* ===== ZReel Mockup Scope (Fixed Cinema Darkroom Palette) ===== */
+  .mc-window {
+    --mc-void: #090a0d;
+    --mc-surface: #12141b;
+    --mc-card: #161922;
+    --mc-glass: rgba(18, 20, 27, 0.78);
+    --mc-border: rgba(255, 255, 255, 0.09);
+    --mc-border-hi: rgba(255, 255, 255, 0.18);
+    --mc-amber: #e8a849;
+    --mc-amber-dim: rgba(232, 168, 73, 0.16);
+    --mc-douban: #39c573;
+    --mc-douban-dim: rgba(57, 197, 115, 0.15);
+    --mc-dolby: #e4e8f0;
+    --mc-danger: #ef5350;
+    --mc-text: #f4f5f7;
+    --mc-text-2: #9ca3b5;
+    --mc-text-3: #61697c;
+    --mc-glow: rgba(232, 168, 73, 0.22);
+    --mc-glow-2: rgba(180, 95, 45, 0.14);
+
+    position: relative;
+    width: 100%;
+    height: 676px;
+    background: var(--mc-void);
+    color: var(--mc-text);
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.08);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+
+  /* Ambient dynamic glow */
+  .mc-ambient {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 75% 58% at 22% 14%, var(--mc-glow), transparent 68%),
+      radial-gradient(ellipse 60% 50% at 85% 20%, var(--mc-glow-2), transparent 65%);
+    transition: background 450ms ease-out;
+    z-index: 0;
+  }
+  .mc-grain {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.035;
+    background-image: radial-gradient(rgba(255,255,255,0.8) 0.5px, transparent 0.5px);
+    background-size: 3px 3px;
+    z-index: 1;
+  }
+
+  /* Top Command Bar */
+  .mc-topbar {
+    position: relative;
+    z-index: 20;
+    height: 46px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: linear-gradient(180deg, rgba(9,10,13,0.88) 0%, rgba(9,10,13,0.45) 100%);
+    backdrop-filter: blur(20px);
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+    flex-shrink: 0;
+  }
+  .mc-traffic {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .mc-dot { width: 11px; height: 11px; border-radius: 50%; }
+  .mc-dot.r { background: #ff5f57; }
+  .mc-dot.y { background: #febc2e; }
+  .mc-dot.g { background: #28c840; }
+  .mc-brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-left: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--mc-text);
+  }
+  .mc-brand-mark {
+    width: 18px; height: 18px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 5px;
+    background: linear-gradient(135deg, #e8a849, #b57322);
+    color: #090a0d;
+  }
+
+  /* 3-Mode Spatial Switcher */
+  .mc-spatial-dock {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--mc-border);
+  }
+  .mc-mode-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 13px;
+    border-radius: 999px;
+    border: none;
+    background: transparent;
+    color: var(--mc-text-2);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 180ms ease;
+  }
+  .mc-mode-btn:hover { color: var(--mc-text); background: rgba(255,255,255,0.05); }
+  .mc-mode-btn.active {
+    background: rgba(232, 168, 73, 0.18);
+    color: var(--mc-amber);
+    box-shadow: inset 0 0 0 1px rgba(232, 168, 73, 0.38);
+  }
+  .mc-mode-pill-count {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(57, 197, 115, 0.2);
+    color: var(--mc-douban);
+  }
+
+  /* Right top controls */
+  .mc-top-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .mc-omni-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--mc-border);
+    background: rgba(255,255,255,0.04);
+    color: var(--mc-text-2);
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 160ms ease;
+  }
+  .mc-omni-trigger:hover {
+    border-color: rgba(232, 168, 73, 0.45);
+    color: var(--mc-text);
+    background: rgba(255,255,255,0.07);
+  }
+  .mc-omni-kbd {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255,255,255,0.08);
+    color: var(--mc-text);
+  }
+  .mc-pulse-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(57, 197, 115, 0.1);
+    border: 1px solid rgba(57, 197, 115, 0.25);
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 10.5px;
+    color: var(--mc-douban);
+    font-variant-numeric: tabular-nums;
+  }
+  .mc-pulse-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--mc-douban);
+    box-shadow: 0 0 8px var(--mc-douban);
+    animation: mcPulse 1.8s infinite;
+  }
+  @keyframes mcPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.8); }
+  }
+
+  /* Main Stage */
+  .mc-stage {
+    position: relative;
+    z-index: 10;
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .mc-space { display: none; flex: 1; flex-direction: column; overflow: hidden; }
+  .mc-space.active { display: flex; }
+
+  /* ===== SPACE 1: LIBRARY (CINEMA DARKROOM) ===== */
+  .lib-hero {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    padding: 18px 22px 12px;
+    display: grid;
+    grid-template-columns: 1.28fr 0.92fr;
+    gap: 20px;
+    overflow: hidden;
+  }
+  .lib-backdrop-art {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.34;
+    transition: opacity 350ms ease;
+  }
+  .lib-backdrop-vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+    background:
+      linear-gradient(90deg, rgba(9,10,13,0.92) 0%, rgba(9,10,13,0.58) 52%, rgba(9,10,13,0.88) 100%),
+      linear-gradient(180deg, rgba(9,10,13,0.2) 0%, rgba(9,10,13,0.95) 100%);
+  }
+  .lib-info {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 10px;
+  }
+  .lib-meta-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .mc-tag {
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: rgba(255,255,255,0.07);
+    border: 1px solid rgba(255,255,255,0.1);
+    color: var(--mc-text-2);
+  }
+  .mc-tag.amber {
+    background: var(--mc-amber-dim);
+    border-color: rgba(232,168,73,0.35);
+    color: var(--mc-amber);
+  }
+  .mc-tag.green {
+    background: var(--mc-douban-dim);
+    border-color: rgba(57,197,115,0.35);
+    color: var(--mc-douban);
+  }
+  .mc-tag.dolby {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    color: var(--mc-dolby);
+    background: rgba(228,232,240,0.1);
+    border-color: rgba(228,232,240,0.25);
+  }
+
+  .lib-title {
+    font-family: "New York", "Songti SC", Georgia, serif;
+    font-size: 32px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    color: var(--mc-text);
+  }
+  .lib-subtitle {
+    font-size: 12.5px;
+    color: var(--mc-text-2);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: "SF Mono", ui-monospace, monospace;
+  }
+
+  /* Tri-Rating Ticket */
+  .tri-ticket {
+    display: inline-flex;
+    align-items: stretch;
+    align-self: flex-start;
+    border-radius: 9px;
+    background: rgba(22, 25, 34, 0.85);
+    border: 1px solid var(--mc-border-hi);
+    overflow: hidden;
+    backdrop-filter: blur(12px);
+  }
+  .tri-cell {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-right: 1px dashed rgba(255,255,255,0.13);
+  }
+  .tri-cell:last-child { border-right: none; }
+  .tri-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 1px 5px;
+    border-radius: 3px;
+  }
+  .tri-label.imdb { background: #e8a849; color: #090a0d; }
+  .tri-label.douban { background: #39c573; color: #090a0d; }
+  .tri-score {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 14px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .tri-votes {
+    font-size: 10px;
+    color: var(--mc-text-3);
+    font-family: "SF Mono", ui-monospace, monospace;
+  }
+  .star-row {
+    display: inline-flex;
+    gap: 2px;
+    cursor: pointer;
+  }
+  .star-btn {
+    background: none;
+    border: none;
+    padding: 1px;
+    cursor: pointer;
+    color: var(--mc-text-3);
+    transition: transform 120ms ease, color 120ms ease;
+  }
+  .star-btn.lit { color: var(--mc-amber); }
+  .star-btn:hover { transform: scale(1.18); }
+
+  .lib-overview {
+    font-size: 12.5px;
+    color: var(--mc-text-2);
+    max-width: 520px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .lib-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 16px;
+    border-radius: 9px;
+    border: none;
+    background: var(--mc-amber);
+    color: #090a0d;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: filter 150ms ease, transform 120ms ease;
+  }
+  .btn-primary:hover { filter: brightness(1.08); }
+  .btn-primary:active { transform: scale(0.98); }
+  .btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--mc-border-hi);
+    background: rgba(255,255,255,0.04);
+    color: var(--mc-text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 150ms ease;
+  }
+  .btn-ghost:hover { background: rgba(255,255,255,0.1); }
+  .btn-ghost.fav-on {
+    border-color: rgba(232, 168, 73, 0.55);
+    color: var(--mc-amber);
+    background: var(--mc-amber-dim);
+  }
+
+  /* Source Cartridge Rack */
+  .cartridge-rack {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+  }
+  .rack-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--mc-text-3);
+    padding: 0 2px;
+  }
+  .cartridge {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 11px;
+    background: rgba(20, 23, 32, 0.82);
+    border: 1px solid var(--mc-border);
+    backdrop-filter: blur(16px);
+    transition: all 180ms ease;
+    cursor: pointer;
+  }
+  .cartridge:hover {
+    border-color: rgba(232, 168, 73, 0.5);
+    background: rgba(26, 30, 42, 0.92);
+    transform: translateX(-2px);
+  }
+  .cart-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .cart-icon {
+    width: 32px; height: 32px;
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .cart-icon.local {
+    background: rgba(57, 197, 115, 0.14);
+    color: var(--mc-douban);
+    border: 1px solid rgba(57, 197, 115, 0.3);
+  }
+  .cart-icon.magnet {
+    background: rgba(232, 168, 73, 0.14);
+    color: var(--mc-amber);
+    border: 1px solid rgba(232, 168, 73, 0.3);
+  }
+  .cart-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mc-text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .cart-specs {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 10.5px;
+    color: var(--mc-text-2);
+    margin-top: 2px;
+  }
+  .cart-play {
+    padding: 5px 10px;
+    border-radius: 7px;
+    border: 1px solid rgba(232,168,73,0.4);
+    background: rgba(232,168,73,0.14);
+    color: var(--mc-amber);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all 140ms ease;
+  }
+  .cartridge:hover .cart-play {
+    background: var(--mc-amber);
+    color: #090a0d;
+  }
+
+  /* 35mm Filmstrip Dock */
+  .filmstrip-area {
+    position: relative;
+    z-index: 5;
+    padding: 8px 22px 12px;
+    background: linear-gradient(180deg, rgba(9,10,13,0.35) 0%, rgba(9,10,13,0.96) 35%);
+    border-top: 1px solid rgba(255,255,255,0.07);
+    flex-shrink: 0;
+  }
+  .film-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 9px;
+    gap: 10px;
+  }
+  .filter-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fpill {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--mc-border);
+    background: rgba(255,255,255,0.03);
+    color: var(--mc-text-2);
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .fpill.active, .fpill:hover {
+    border-color: rgba(232,168,73,0.45);
+    color: var(--mc-amber);
+    background: var(--mc-amber-dim);
+  }
+  .view-switch {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 7px;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid var(--mc-border);
+  }
+  .vbtn {
+    border: none;
+    background: transparent;
+    color: var(--mc-text-2);
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .vbtn.active {
+    background: rgba(255,255,255,0.12);
+    color: var(--mc-text);
+  }
+
+  /* Sprocket Track */
+  .sprocket-frame {
+    position: relative;
+    padding: 12px 10px;
+    border-radius: 10px;
+    background: rgba(14, 16, 22, 0.9);
+    border: 1px solid rgba(255,255,255,0.07);
+  }
+  .sprocket-holes {
+    position: absolute;
+    left: 10px; right: 10px;
+    height: 5px;
+    background-image: repeating-linear-gradient(90deg, rgba(255,255,255,0.11) 0 10px, transparent 10px 22px);
+    pointer-events: none;
+  }
+  .sprocket-holes.top { top: 4px; }
+  .sprocket-holes.bottom { bottom: 4px; }
+
+  .film-cards {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+  }
+  .film-card {
+    position: relative;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #171b24;
+    border: 1.5px solid rgba(255,255,255,0.09);
+    cursor: pointer;
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, box-shadow 200ms ease;
+    display: flex;
+    align-items: stretch;
+    height: 98px;
+  }
+  .film-card:hover { transform: translateY(-2px); border-color: rgba(255,255,255,0.28); }
+  .film-card.active {
+    border-color: var(--mc-amber);
+    box-shadow: 0 0 0 1px rgba(232,168,73,0.4), 0 10px 26px rgba(0,0,0,0.5);
+    transform: translateY(-3px);
+  }
+  .film-poster-mini {
+    width: 68px;
+    flex-shrink: 0;
+    position: relative;
+    overflow: hidden;
+  }
+  .film-card-body {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+    flex: 1;
+  }
+  .film-frame-no {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 9.5px;
+    color: var(--mc-text-3);
+    display: flex;
+    justify-content: space-between;
+  }
+  .film-card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mc-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .film-card-scores {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 10.5px;
+  }
+  .s-imdb { color: var(--mc-amber); }
+  .s-douban { color: var(--mc-douban); }
+
+  /* Alternate library view (Timeline) */
+  .timeline-view {
+    display: none;
+    flex: 1;
+    padding: 20px 24px;
+    overflow-y: auto;
+    gap: 14px;
+    flex-direction: column;
+  }
+  .timeline-view.active { display: flex; }
+  .tl-year-group {
+    display: grid;
+    grid-template-columns: 76px 1fr;
+    gap: 14px;
+    align-items: start;
+    padding-bottom: 14px;
+    border-bottom: 1px dashed rgba(255,255,255,0.08);
+  }
+  .tl-year {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--mc-amber);
+    padding-top: 6px;
+  }
+  .tl-items { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+
+  /* ===== SPACE 2: BROWSER (X-RAY MAGNET HUNTER) ===== */
+  .browser-chrome {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    background: rgba(15, 17, 23, 0.92);
+    border-bottom: 1px solid var(--mc-border);
+    flex-shrink: 0;
+  }
+  .b-tabs { display: flex; gap: 6px; }
+  .b-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--mc-border);
+    background: rgba(255,255,255,0.03);
+    color: var(--mc-text-2);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .b-tab.active {
+    background: rgba(255,255,255,0.1);
+    color: var(--mc-text);
+    border-color: var(--mc-border-hi);
+  }
+  .b-urlbar {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: 9px;
+    background: rgba(9, 10, 13, 0.9);
+    border: 1px solid var(--mc-border);
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 11.5px;
+    color: var(--mc-text-2);
+  }
+  .b-shield {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(57,197,115,0.13);
+    color: var(--mc-douban);
+    flex-shrink: 0;
+  }
+  .b-sync-btn {
+    display: none;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: none;
+    background: var(--mc-amber);
+    color: #090a0d;
+    font-family: -apple-system, sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .b-sync-btn.show { display: inline-flex; }
+
+  .browser-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 1fr 330px;
+    overflow: hidden;
+  }
+  .webpage-sim {
+    padding: 16px 20px;
+    overflow-y: auto;
+    background: #10131a;
+    border-right: 1px solid var(--mc-border);
+  }
+  .web-site-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.07);
+    margin-bottom: 14px;
+  }
+  .raw-magnet-row {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.025);
+    border: 1px solid rgba(255,255,255,0.06);
+    margin-bottom: 8px;
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--mc-text-2);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .raw-magnet-row code {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #7c89a6;
+  }
+
+  /* X-Ray Magnet Wing */
+  .xray-wing {
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(180deg, rgba(20, 23, 32, 0.96) 0%, rgba(12, 14, 20, 0.98) 100%);
+    overflow: hidden;
+  }
+  .xray-head {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--mc-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .xray-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--mc-amber);
+  }
+  .xray-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .xray-movie-card {
+    display: flex;
+    gap: 10px;
+    padding: 10px;
+    border-radius: 10px;
+    background: rgba(232, 168, 73, 0.08);
+    border: 1px solid rgba(232, 168, 73, 0.25);
+  }
+  .xray-item {
+    padding: 10px;
+    border-radius: 9px;
+    background: var(--mc-card);
+    border: 1px solid var(--mc-border);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .xray-item:hover { border-color: rgba(232,168,73,0.4); }
+  .xray-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .xray-actions {
+    display: flex;
+    gap: 6px;
+  }
+  .xbtn {
+    flex: 1;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--mc-border-hi);
+    background: rgba(255,255,255,0.05);
+    color: var(--mc-text);
+    transition: all 140ms ease;
+  }
+  .xbtn.play {
+    background: var(--mc-amber);
+    border-color: var(--mc-amber);
+    color: #090a0d;
+  }
+  .xbtn.play:hover { filter: brightness(1.08); }
+  .xbtn:hover:not(.play) { background: rgba(255,255,255,0.12); }
+
+  /* ===== SPACE 3: THEATER (KSPLAYER + RQBIT) ===== */
+  .theater-wrap {
+    position: relative;
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+    background: #040507;
+  }
+  .theater-canvas {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+  .video-screen {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: filter 160ms ease;
+  }
+  .theater-top-hud {
+    position: relative;
+    z-index: 4;
+    padding: 12px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: linear-gradient(180deg, rgba(4,5,7,0.82) 0%, transparent 100%);
+  }
+  .subtitle-overlay {
+    position: relative;
+    z-index: 4;
+    margin-top: auto;
+    margin-bottom: 10px;
+    text-align: center;
+    padding: 0 24px;
+    pointer-events: none;
+  }
+  .sub-zh {
+    font-weight: 600;
+    color: #ffffff;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.9);
+    transition: font-size 150ms ease;
+  }
+  .sub-en {
+    color: rgba(232, 168, 73, 0.92);
+    text-shadow: 0 2px 6px rgba(0,0,0,0.95);
+    margin-top: 2px;
+  }
+
+  /* Swarm Pulse Scrubber + Floating Cockpit */
+  .cockpit {
+    position: relative;
+    z-index: 5;
+    margin: 0 16px 14px;
+    padding: 10px 14px 12px;
+    border-radius: 14px;
+    background: rgba(14, 16, 22, 0.84);
+    border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(22px);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .scrubber-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 10.5px;
+    color: var(--mc-text-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .scrubber-track {
+    position: relative;
+    height: 12px;
+    border-radius: 6px;
+    background: rgba(255,255,255,0.08);
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .chunk-cached {
+    position: absolute;
+    top: 2px; bottom: 2px;
+    border-radius: 3px;
+    background: rgba(228, 232, 240, 0.34);
+    pointer-events: none;
+  }
+  .chunk-urgent {
+    position: absolute;
+    top: 2px; bottom: 2px;
+    width: 5%;
+    border-radius: 3px;
+    background: rgba(57, 197, 115, 0.72);
+    animation: mcPulse 1.1s infinite;
+    pointer-events: none;
+  }
+  .scrub-played {
+    position: absolute;
+    top: 0; bottom: 0; left: 0;
+    background: linear-gradient(90deg, #c98628, #e8a849);
+    border-radius: 6px;
+    pointer-events: none;
+  }
+  .cockpit-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .ctrl-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .icon-btn {
+    width: 30px; height: 30px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: rgba(255,255,255,0.05);
+    color: var(--mc-text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .icon-btn:hover { background: rgba(255,255,255,0.13); }
+  .icon-btn.accent {
+    background: var(--mc-amber);
+    color: #090a0d;
+  }
+  .icon-btn.active {
+    background: var(--mc-amber-dim);
+    border-color: rgba(232,168,73,0.45);
+    color: var(--mc-amber);
+  }
+  .pill-ctrl {
+    padding: 4px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--mc-border);
+    background: rgba(255,255,255,0.05);
+    color: var(--mc-text);
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .pill-ctrl:hover { border-color: rgba(232,168,73,0.45); color: var(--mc-amber); }
+
+  /* Darkroom Inspector Drawer */
+  .inspector {
+    width: 296px;
+    background: rgba(15, 17, 24, 0.96);
+    border-left: 1px solid var(--mc-border-hi);
+    display: flex;
+    flex-direction: column;
+    transition: width 220ms ease, opacity 180ms ease;
+    overflow: hidden;
+  }
+  .inspector.collapsed { width: 0; border-left: none; opacity: 0; }
+  .insp-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 8px;
+    gap: 4px;
+    border-bottom: 1px solid var(--mc-border);
+  }
+  .itab {
+    padding: 5px 4px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--mc-text-2);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .itab.active { background: var(--mc-amber-dim); color: var(--mc-amber); }
+  .insp-body {
+    flex: 1;
+    padding: 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    font-size: 11.5px;
+  }
+  .insp-pane { display: none; flex-direction: column; gap: 11px; }
+  .insp-pane.active { display: flex; }
+  .slider-row { display: flex; flex-direction: column; gap: 4px; }
+  .slider-label {
+    display: flex; justify-content: space-between;
+    color: var(--mc-text-2);
+    font-size: 11px;
+  }
+  .slider-row input[type="range"] {
+    width: 100%;
+    accent-color: #e8a849;
+    cursor: pointer;
+  }
+  .eq-bars {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 5px;
+    height: 74px;
+    align-items: end;
+    padding: 8px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--mc-border);
+  }
+  .eq-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    height: 100%;
+    justify-content: flex-end;
+  }
+  .eq-bar {
+    width: 100%;
+    border-radius: 3px 3px 0 0;
+    background: linear-gradient(180deg, #e8a849, #7d5418);
+    transition: height 200ms ease;
+  }
+  .eq-col span {
+    font-family: "SF Mono", ui-monospace, monospace;
+    font-size: 8.5px;
+    color: var(--mc-text-3);
+  }
+
+  /* Persistent Floating Mini-Stage */
+  .mini-stage {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    width: 248px;
+    border-radius: 12px;
+    background: rgba(12, 14, 20, 0.94);
+    border: 1px solid rgba(232, 168, 73, 0.45);
+    box-shadow: 0 16px 40px rgba(0,0,0,0.65);
+    overflow: hidden;
+    z-index: 35;
+    display: none;
+    flex-direction: column;
+    cursor: pointer;
+    transition: transform 180ms ease;
+  }
+  .mini-stage.show { display: flex; }
+  .mini-stage:hover { transform: translateY(-2px); }
+  .mini-video {
+    height: 92px;
+    position: relative;
+    background: #080a0f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .mini-bar {
+    padding: 7px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+  }
+
+  /* Cmd+K Omni-Magnet Modal */
+  .omni-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(4, 5, 8, 0.65);
+    backdrop-filter: blur(8px);
+    z-index: 50;
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 76px;
+  }
+  .omni-backdrop.open { display: flex; }
+  .omni-box {
+    width: 560px;
+    max-width: 92%;
+    border-radius: 14px;
+    background: rgba(20, 23, 32, 0.96);
+    border: 1px solid rgba(232, 168, 73, 0.4);
+    box-shadow: 0 28px 70px rgba(0,0,0,0.75);
+    overflow: hidden;
+  }
+  .omni-input-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--mc-border);
+  }
+  .omni-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--mc-text);
+    font-size: 13.5px;
+  }
+  .omni-results {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .omni-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(255,255,255,0.03);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .omni-row:hover { background: var(--mc-amber-dim); color: var(--mc-amber); }
+
+  /* Toast */
+  .mc-toast {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%) translateY(20px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 60;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(22, 25, 34, 0.94);
+    border: 1px solid rgba(232, 168, 73, 0.45);
+    color: var(--mc-text);
+    font-size: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    transition: all 220ms ease;
+  }
+  .mc-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+
+<div class="proto-header">
+  <div class="proto-title">
+    <span>ZReel 可交互概念原型</span>
+    <span class="proto-badge">暗房胶片 × 悬浮磁力指挥舱</span>
+    <span class="proto-badge">KSPlayer + Rust rqbit</span>
+  </div>
+  <div class="proto-hints">
+    <span>点击顶栏切换三大空间</span>
+    <span>点击底部胶片换片体验环境微光</span>
+    <span>点击片源卡带秒播</span>
+    <span><span class="proto-kbd">⌘K</span> 万象磁力胶囊</span>
+  </div>
+</div>
+
+<div class="mc-window" id="mcWindow">
+  <div class="mc-ambient" id="mcAmbient"></div>
+  <div class="mc-grain"></div>
+
+  <!-- Top Command Bar -->
+  <header class="mc-topbar">
+    <div style="display:flex;align-items:center;">
+      <div class="mc-traffic">
+        <span class="mc-dot r"></span>
+        <span class="mc-dot y"></span>
+        <span class="mc-dot g"></span>
+      </div>
+      <div class="mc-brand">
+        <span class="mc-brand-mark">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h4v4H4V4zm12 0h4v4h-4V4zM4 10h4v4H4v-4zm12 0h4v4h-4v-4zM4 16h4v4H4v-4zm12 0h4v4h-4v-4zM10 7l6 5-6 5V7z"/></svg>
+        </span>
+        <span>ZREEL</span>
+      </div>
+    </div>
+
+    <nav class="mc-spatial-dock" aria-label="三态空间拨盘">
+      <button class="mc-mode-btn active" data-mode="library" onclick="switchSpace('library')">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 4v16M17 4v16M2 9h5M17 9h5M2 15h5M17 15h5"/></svg>
+        <span>放映室</span>
+      </button>
+      <button class="mc-mode-btn" data-mode="browser" onclick="switchSpace('browser')">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18M3.5 9h17M3.5 15h17"/></svg>
+        <span>磁力猎手</span>
+        <span class="mc-mode-pill-count">4</span>
+      </button>
+      <button class="mc-mode-btn" data-mode="theater" onclick="switchSpace('theater')">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span>影院剧场</span>
+      </button>
+    </nav>
+
+    <div class="mc-top-right">
+      <button class="mc-omni-trigger" onclick="openOmni()">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <span>搜片 / 粘磁力 / 输网址</span>
+        <span class="mc-omni-kbd">⌘K</span>
+      </button>
+      <div class="mc-pulse-chip" title="Rust rqbit 流媒体引擎活跃">
+        <span class="mc-pulse-dot"></span>
+        <span id="topSpeed">18.6 MB/s</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Stage -->
+  <main class="mc-stage">
+
+    <!-- SPACE 1: LIBRARY -->
+    <section class="mc-space active" id="space-library">
+      <div class="lib-hero" id="libLightTable">
+        <div class="lib-backdrop-art" id="libBackdropArt"></div>
+        <div class="lib-backdrop-vignette"></div>
+
+        <div class="lib-info">
+          <div class="lib-meta-top" id="libTags"></div>
+          <h1 class="lib-title" id="libTitle">沙丘2</h1>
+          <div class="lib-subtitle" id="libSubtitle">DUNE: PART TWO · 2024 · 166 MIN · 丹尼斯·维伦纽瓦</div>
+
+          <div class="tri-ticket">
+            <div class="tri-cell">
+              <span class="tri-label imdb">IMDb</span>
+              <span class="tri-score" id="scoreImdb">8.5</span>
+              <span class="tri-votes" id="votesImdb">542k</span>
+            </div>
+            <div class="tri-cell">
+              <span class="tri-label douban">豆瓣</span>
+              <span class="tri-score" id="scoreDouban">8.2</span>
+              <span class="tri-votes" id="votesDouban">488k</span>
+            </div>
+            <div class="tri-cell">
+              <span style="font-size:10.5px;color:#9ca3b5;">我的</span>
+              <div class="star-row" id="starRow"></div>
+            </div>
+          </div>
+
+          <p class="lib-overview" id="libOverview"></p>
+
+          <div class="lib-actions">
+            <button class="btn-primary" onclick="playCurrentMovie(0)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <span id="primaryPlayText">继续播放 01:12:30</span>
+            </button>
+            <button class="btn-ghost" id="favBtn" onclick="toggleFavorite()">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/></svg>
+              <span id="favBtnLabel">已收藏</span>
+            </button>
+            <button class="btn-ghost" onclick="showToast('已同步 IMDb 离线库 & 豆瓣最新评分')">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-15.5 6.3M3 12a9 9 0 0 1 15.5-6.3"/><polyline points="17 2 19 6 15 6"/><polyline points="7 22 5 18 9 18"/></svg>
+              <span>刷新评分</span>
+            </button>
+            <button class="btn-ghost" onclick="switchSpace('browser')">
+              <span>找更多磁力 →</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="cartridge-rack">
+          <div class="rack-header">
+            <span>片源卡带仓 · SOURCE CARTRIDGES</span>
+            <span style="color:#39c573;">rqbit 实时探活</span>
+          </div>
+          <div id="cartridgeList" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+      </div>
+
+      <!-- Timeline View Alternative -->
+      <div class="timeline-view" id="libTimeline"></div>
+
+      <!-- Bottom 35mm Filmstrip Dock -->
+      <div class="filmstrip-area">
+        <div class="film-toolbar">
+          <div class="filter-pills">
+            <button class="fpill active" onclick="filterPill(this, '全部藏片')">全部藏片 (4)</button>
+            <button class="fpill" onclick="filterPill(this, '本地硬盘已拥有')">本地硬盘</button>
+            <button class="fpill" onclick="filterPill(this, '磁力收藏源')">磁力收藏</button>
+            <button class="fpill" onclick="filterPill(this, '豆瓣 & IMDb 双 8.2+')">双 8.2+ 精选</button>
+            <button class="fpill" onclick="filterPill(this, '4K Dolby Vision')">4K DV</button>
+          </div>
+          <div class="view-switch">
+            <button class="vbtn active" id="vbtnLight" onclick="setLibView('light')">灯箱胶片</button>
+            <button class="vbtn" id="vbtnTimeline" onclick="setLibView('timeline')">影史时间轴</button>
+          </div>
+        </div>
+        <div class="sprocket-frame">
+          <div class="sprocket-holes top"></div>
+          <div class="film-cards" id="filmCards"></div>
+          <div class="sprocket-holes bottom"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SPACE 2: X-RAY MAGNET BROWSER -->
+    <section class="mc-space" id="space-browser">
+      <div class="browser-chrome">
+        <div class="b-tabs">
+          <button class="b-tab active" id="tab-site" onclick="switchBrowserTab('site')">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#e8a849" stroke-width="2"><path d="M12 2v4m0 12v4M4.9 4.9l2.8 2.8m8.6 8.6l2.8 2.8M2 12h4m12 0h4"/></svg>
+            <span>高清蓝光资源站 · 沙丘2</span>
+          </button>
+          <button class="b-tab" id="tab-douban" onclick="switchBrowserTab('douban')">
+            <span style="width:8px;height:8px;border-radius:50%;background:#39c573;"></span>
+            <span>豆瓣电影 · 我的片单</span>
+          </button>
+        </div>
+
+        <div class="b-urlbar">
+          <span id="bUrlText">https://4k-cinema-archive.example/movie/dune-part-two-2024</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="b-shield" id="bShield">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2l8 4v6c0 5-3.4 9.7-8 11-4.6-1.3-8-6-8-11V6l8-4z"/></svg>
+              已拦截 14 个广告弹窗
+            </span>
+            <button class="b-sync-btn" id="bSyncBtn" onclick="triggerDoubanSync()">
+              ↻ 同步豆瓣想看/看过 & 评分
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="browser-body">
+        <!-- Left Simulated Webpage -->
+        <div class="webpage-sim" id="webpageSim"></div>
+
+        <!-- Right X-Ray Magnet Radar Wing -->
+        <aside class="xray-wing">
+          <div class="xray-head">
+            <div class="xray-title">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 12l6-6"/></svg>
+              <span>X 光磁力雷达 · 已嗅探 4 条</span>
+            </div>
+            <span class="mc-tag green">自动去重</span>
+          </div>
+          <div class="xray-content" id="xrayContent"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- SPACE 3: KSPLAYER THEATER -->
+    <section class="mc-space" id="space-theater">
+      <div class="theater-wrap">
+        <div class="theater-canvas">
+          <div class="video-screen" id="videoScreen"></div>
+
+          <div class="theater-top-hud">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <button class="btn-ghost" style="padding:5px 9px;font-size:11px;" onclick="switchSpace('library')">← 返回放映室 (保持微窗)</button>
+              <div>
+                <div style="font-size:13px;font-weight:600;" id="thTitle">沙丘2 · Dune: Part Two</div>
+                <div style="font-family:'SF Mono',monospace;font-size:10.5px;color:#9ca3b5;" id="thSourceDesc">磁力边下边播 · 2160p HDR10 HEVC · 18.4 GB</div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="mc-tag dolby">KSPlayer · EDR</span>
+              <span class="mc-tag dolby">DOLBY VISION</span>
+              <span class="mc-tag dolby">ATMOS</span>
+              <button class="btn-ghost" style="padding:4px 9px;font-size:11px;border-color:rgba(57,197,115,0.4);color:#39c573;" onclick="showToast('已标记转存：播完后自动保存至本地电影库')">↓ 转存本地</button>
+            </div>
+          </div>
+
+          <div class="subtitle-overlay" id="subOverlay">
+            <div class="sub-zh" id="subZh" style="font-size:17px;">「恐惧是思维的杀手，我必须直面恐惧。」</div>
+            <div class="sub-en" id="subEn" style="font-size:12px;">"Fear is the mind-killer. I must face my fear."</div>
+          </div>
+
+          <div class="cockpit">
+            <div class="scrubber-header">
+              <span id="timeLabel">01:12:30 / 02:46:00</span>
+              <span id="swarmStatus" style="color:#39c573;">rqbit 流正常 · ↓ 18.6 MB/s · 68 Peers · 缓冲余量 +06:14</span>
+            </div>
+
+            <!-- Swarm Pulse Scrubber -->
+            <div class="scrubber-track" id="scrubberTrack" onclick="seekClick(event)" title="点击拖动：模拟 rqbit 动态分片抢占 Seek">
+              <div class="chunk-cached" style="left:0%;width:14%;"></div>
+              <div class="chunk-cached" id="activeBufferChunk" style="left:41%;width:21%;"></div>
+              <div class="chunk-cached" style="left:97%;width:3%;" title="尾部 1% 索引优先区"></div>
+              <div class="chunk-urgent" id="urgentPulse" style="left:46%;"></div>
+              <div class="scrub-played" id="scrubPlayed" style="width:44%;"></div>
+            </div>
+
+            <div class="cockpit-controls">
+              <div class="ctrl-group">
+                <button class="icon-btn accent" id="playPauseBtn" onclick="togglePlay()" aria-label="播放暂停">
+                  <svg id="playIconSvg" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                </button>
+                <button class="icon-btn" onclick="stepTime(-15)" title="快退 15s">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
+                </button>
+                <button class="icon-btn" onclick="stepTime(15)" title="快进 15s">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>
+                </button>
+                <div style="display:flex;align-items:center;gap:5px;margin-left:4px;">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#9ca3b5" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+                  <input type="range" min="0" max="200" value="100" id="volRange" style="width:70px;accent-color:#e8a849;" oninput="updateVolume(this.value)" />
+                  <span id="volLabel" style="font-family:'SF Mono',monospace;font-size:10.5px;color:#e8a849;width:36px;">100%</span>
+                </div>
+              </div>
+
+              <div class="ctrl-group">
+                <button class="pill-ctrl" id="speedBtn" onclick="cycleSpeed()">1.0x</button>
+                <button class="pill-ctrl" onclick="toggleDualSub()">中英双语</button>
+                <button class="pill-ctrl" onclick="showToast('已发现局域网设备：客厅 Apple TV (AirPlay) / Sony 电视 (DLNA)')">投屏</button>
+                <button class="icon-btn active" id="inspToggleBtn" onclick="toggleInspector()" title="暗房精密调校仪 (⌘I)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Darkroom Precision Inspector -->
+        <aside class="inspector" id="inspector">
+          <div class="insp-tabs">
+            <button class="itab active" onclick="switchInspTab('video', this)">画面</button>
+            <button class="itab" onclick="switchInspTab('audio', this)">音频 EQ</button>
+            <button class="itab" onclick="switchInspTab('sub', this)">字幕</button>
+            <button class="itab" onclick="switchInspTab('stream', this)">片流</button>
+          </div>
+          <div class="insp-body">
+            <!-- Video Tab -->
+            <div class="insp-pane active" id="pane-video">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span style="color:#9ca3b5;">HDR 渲染管线</span>
+                <span class="mc-tag dolby">Apple EDR 原生</span>
+              </div>
+              <div class="slider-row">
+                <div class="slider-label"><span>画面亮度</span><span id="valBright">100%</span></div>
+                <input type="range" min="60" max="140" value="100" oninput="applyVideoFilter('bright', this.value)" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label"><span>对比度</span><span id="valContrast">100%</span></div>
+                <input type="range" min="70" max="140" value="100" oninput="applyVideoFilter('contrast', this.value)" />
+              </div>
+              <div class="slider-row">
+                <div class="slider-label"><span>色彩饱和度</span><span id="valSat">105%</span></div>
+                <input type="range" min="50" max="160" value="105" oninput="applyVideoFilter('sat', this.value)" />
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px;">
+                <button class="xbtn" onclick="showToast('画幅切换：2.39:1 变形宽银幕')">2.39:1 宽幅</button>
+                <button class="xbtn" onclick="showToast('已保存无损原画截图至桌面')">原画截图</button>
+              </div>
+            </div>
+
+            <!-- Audio EQ Tab -->
+            <div class="insp-pane" id="pane-audio">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span style="color:#9ca3b5;">音轨</span>
+                <span class="mc-tag amber">英语 TrueHD Atmos 7.1</span>
+              </div>
+              <div class="eq-bars" id="eqBars">
+                <div class="eq-col"><div class="eq-bar" style="height:68%;"></div><span>60</span></div>
+                <div class="eq-col"><div class="eq-bar" style="height:56%;"></div><span>170</span></div>
+                <div class="eq-col"><div class="eq-bar" style="height:44%;"></div><span>310</span></div>
+                <div class="eq-col"><div class="eq-bar" style="height:62%;"></div><span>600</span></div>
+                <div class="eq-col"><div class="eq-bar" style="height:75%;"></div><span>1K</span></div>
+                <div class="eq-col"><div class="eq-bar" style="height:70%;"></div><span>3K</span></div>
+                <div class="eq-col"><div class="eq-bar" style="height:58%;"></div><span>6K</span></div>
+                <div class="eq-col"><div class="eq-bar" style="height:48%;"></div><span>12K</span></div>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <button class="xbtn" onclick="setEqPreset([78,68,50,55,62,60,55,50],'IMAX 重低音')">IMAX 低音</button>
+                <button class="xbtn" onclick="setEqPreset([35,42,58,82,88,76,55,40],'夜间人声增强 (DRC)')">夜间人声</button>
+              </div>
+              <div class="slider-row">
+                <div class="slider-label"><span>音画同步延迟</span><span id="valAudioDelay">0 ms</span></div>
+                <input type="range" min="-500" max="500" step="25" value="0" oninput="document.getElementById('valAudioDelay').textContent=(this.value>0?'+':'')+this.value+' ms'" />
+              </div>
+            </div>
+
+            <!-- Subtitles Tab -->
+            <div class="insp-pane" id="pane-sub">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span style="color:#9ca3b5;">当前字幕</span>
+                <span class="mc-tag green">简英特效 .ASS</span>
+              </div>
+              <div class="slider-row">
+                <div class="slider-label"><span>字幕字号</span><span id="valSubSize">17 pt</span></div>
+                <input type="range" min="13" max="24" value="17" oninput="updateSubSize(this.value)" />
+              </div>
+              <button class="xbtn play" onclick="showToast('已通过 OpenSubtitles 匹配到 6 条高赞中英字幕')">一键在线搜索字幕</button>
+              <button class="xbtn" onclick="toggleDualSub()">切换主副双语显示</button>
+            </div>
+
+            <!-- Stream Tab -->
+            <div class="insp-pane" id="pane-stream">
+              <div style="padding:9px;border-radius:8px;background:rgba(57,197,115,0.08);border:1px solid rgba(57,197,115,0.25);">
+                <div style="font-weight:700;color:#39c573;margin-bottom:4px;">Rust rqbit 流引擎健康</div>
+                <div style="font-family:'SF Mono',monospace;font-size:10.5px;color:#9ca3b5;line-height:1.6;">
+                  下载: 18.6 MB/s · 上传: 2.1 MB/s<br/>
+                  连接 Peers: 68 (DHT + 4 Trackers)<br/>
+                  临时缓存: 3.4 GB / 20 GB 上限<br/>
+                  解码: VideoToolbox HEVC 10bit
+                </div>
+              </div>
+              <button class="xbtn play" onclick="showToast('已加入永久保存队列，完成后移入本地电影库')">保留为本地永久片源</button>
+              <button class="xbtn" onclick="showToast('已将本地 HTTP 流推送至外部 IINA / VLC')">外部播放器打开 (VLC)</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- Floating Mini-Stage (Persistent PiP across spaces) -->
+  <div class="mini-stage" id="miniStage" onclick="switchSpace('theater')">
+    <div class="mini-video" id="miniVideoArt"></div>
+    <div class="mini-bar">
+      <div style="min-width:0;">
+        <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="miniTitle">正在播放：沙丘2</div>
+        <div style="font-family:'SF Mono',monospace;font-size:10px;color:#39c573;" id="miniMeta">↓ 18.6 MB/s · 点此返回剧场</div>
+      </div>
+      <button class="icon-btn" style="width:24px;height:24px;" onclick="event.stopPropagation();closeMiniStage()" title="停止微窗">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- Cmd+K Omni-Magnet Modal -->
+  <div class="omni-backdrop" id="omniModal" onclick="if(event.target===this) closeOmni()">
+    <div class="omni-box">
+      <div class="omni-input-row">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#e8a849" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input class="omni-input" id="omniInput" placeholder="粘贴 magnet:? 链接、拖入 .torrent、搜片名或输入网址..." oninput="renderOmni(this.value)" />
+        <button class="xbtn" style="flex:0;white-space:nowrap;" onclick="fillDemoMagnet()">试填磁力链接</button>
+      </div>
+      <div class="omni-results" id="omniResults"></div>
+    </div>
+  </div>
+
+  <div class="mc-toast" id="mcToast"></div>
+</div>
+
+<script>
+const MOVIES = [
+  {
+    id: 'dune2',
+    frame: '01A',
+    title: '沙丘2',
+    orig: 'DUNE: PART TWO',
+    year: 2024,
+    runtime: '166 MIN',
+    director: '丹尼斯·维伦纽瓦',
+    imdb: '8.5', imdbVotes: '542k',
+    douban: '8.2', doubanVotes: '488k',
+    myRating: 5,
+    fav: true,
+    progress: '01:12:30',
+    glow1: 'rgba(232, 168, 73, 0.25)',
+    glow2: 'rgba(184, 86, 36, 0.16)',
+    palette: ['#d98b32', '#6e3412', '#17100b'],
+    tags: ['已入库 · 本地 + 2 磁力', '4K DOLBY VISION', 'ATMOS'],
+    overview: '保罗·厄崔迪与契妮及弗雷曼人联手，在厄拉科斯星球的无尽沙海之上展开复仇与宿命之战，在挚爱与宇宙命运之间做出终极抉择。',
+    sources: [
+      { type: 'local', name: 'SSD 本地原盘 · Remux', specs: '2160p · DV P8.1 · TrueHD Atmos · 42.6 GB · 中英特效', health: '本地极速' },
+      { type: 'magnet', name: '磁力 · 4K HDR10 精压', specs: '2160p · HDR10 · HEVC · 18.4 GB · 68 Peers', health: '绿灯秒播' },
+      { type: 'magnet', name: '磁力 · 1080p 简繁中字', specs: '1080p · SDR · x265 · 4.8 GB · 124 Peers', health: '绿灯秒播' }
+    ]
+  },
+  {
+    id: 'br2049',
+    frame: '02A',
+    title: '银翼杀手 2049',
+    orig: 'BLADE RUNNER 2049',
+    year: 2017,
+    runtime: '164 MIN',
+    director: '丹尼斯·维伦纽瓦',
+    imdb: '8.0', imdbVotes: '689k',
+    douban: '8.3', doubanVotes: '620k',
+    myRating: 5,
+    fav: true,
+    progress: '00:44:15',
+    glow1: 'rgba(230, 118, 52, 0.26)',
+    glow2: 'rgba(42, 146, 178, 0.18)',
+    palette: ['#e06d35', '#1d5b73', '#0b1117'],
+    tags: ['磁力收藏 · 已看', '4K HDR10', 'DTS-HD MA'],
+    overview: '新一代银翼杀手 K 偶然发掘出一桩足以颠覆人类与复制人社会秩序的深埋秘密，循着线索踏上寻找失踪三十年的前任银翼杀手戴克之旅。',
+    sources: [
+      { type: 'magnet', name: '磁力 · 4K UHD BluRay', specs: '2160p · HDR10 · HEVC · 22.1 GB · 54 Peers', health: '绿灯秒播' },
+      { type: 'local', name: 'NAS SMB · 1080p 珍藏', specs: '1080p · x264 · DTS-HD · 14.2 GB · 内封中字', health: 'NAS 在线' }
+    ]
+  },
+  {
+    id: 'oppenheimer',
+    frame: '03A',
+    title: '奥本海默',
+    orig: 'OPPENHEIMER',
+    year: 2023,
+    runtime: '180 MIN',
+    director: '克里斯托弗·诺兰',
+    imdb: '8.3', imdbVotes: '810k',
+    douban: '8.8', doubanVotes: '912k',
+    myRating: 4,
+    fav: false,
+    progress: '00:00:00',
+    glow1: 'rgba(218, 88, 42, 0.28)',
+    glow2: 'rgba(130, 38, 28, 0.16)',
+    palette: ['#d95328', '#5e1c14', '#140c0b'],
+    tags: ['已入库 · 想看', 'IMAX 4K HDR', 'DTS-HD 5.1'],
+    overview: '聚焦“原子弹之父”罗伯特·奥本海默在曼哈顿计划中的狂热、辉煌与战后听证会的道德炼狱，展现改变人类历史进程的普罗米修斯时刻。',
+    sources: [
+      { type: 'local', name: '本地硬盘 · IMAX 满屏版', specs: '2160p · HDR10 · HEVC · 36.8 GB · 双语特效', health: '本地极速' },
+      { type: 'magnet', name: '磁力 · 4K WEB-DL', specs: '2160p · HDR · 16.2 GB · 92 Peers', health: '绿灯秒播' }
+    ]
+  },
+  {
+    id: 'interstellar',
+    frame: '04A',
+    title: '星际穿越',
+    orig: 'INTERSTELLAR',
+    year: 2014,
+    runtime: '169 MIN',
+    director: '克里斯托弗·诺兰',
+    imdb: '8.7', imdbVotes: '2.2M',
+    douban: '9.4', doubanVotes: '2.0M',
+    myRating: 5,
+    fav: true,
+    progress: '02:05:10',
+    glow1: 'rgba(148, 178, 226, 0.22)',
+    glow2: 'rgba(232, 168, 73, 0.14)',
+    palette: ['#7fa4d9', '#253957', '#090d14'],
+    tags: ['已入库 · 本地 + 磁力', '4K IMAX', '镇库神作'],
+    overview: '近未来地球农作物枯萎，前宇航员库珀穿越土星旁的神秘虫洞，跨越时间与五维空间，为人类与挚爱的女儿寻找跨越星海的归途。',
+    sources: [
+      { type: 'local', name: 'SSD 本地 · IMAX 收藏版', specs: '2160p · HDR10 · DTS-HD 5.1 · 51.2 GB · 中英', health: '本地极速' },
+      { type: 'magnet', name: '磁力 · 4K 10bit 精压', specs: '2160p · HEVC · 19.5 GB · 142 Peers', health: '绿灯秒播' }
+    ]
+  }
+];
+
+let currentIdx = 0;
+let currentSpace = 'library';
+let isPlaying = true;
+let hasStartedPlayback = false;
+let playedPct = 44;
+let speeds = [1.0, 1.25, 1.5, 2.0, 0.75];
+let speedIdx = 0;
+let dualSubOn = true;
+let filters = { bright: 100, contrast: 100, sat: 105 };
+let activeBrowserTab = 'site';
+
+function makePosterSVG(m, isWide = false) {
+  const [c1, c2, c3] = m.palette;
+  if (m.id === 'interstellar') {
+    return `<svg width="100%" height="100%" viewBox="0 0 ${isWide ? 600 : 120} ${isWide ? 340 : 180}" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <radialGradient id="bh-${m.id}-${isWide}" cx="65%" cy="46%" r="55%">
+          <stop offset="0%" stop-color="#050608"/><stop offset="28%" stop-color="#050608"/>
+          <stop offset="36%" stop-color="#f7d08a"/><stop offset="48%" stop-color="${c1}" stop-opacity="0.5"/>
+          <stop offset="100%" stop-color="${c3}"/>
+        </radialGradient>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#bh-${m.id}-${isWide})"/>
+      <ellipse cx="${isWide ? 390 : 72}" cy="${isWide ? 156 : 84}" rx="${isWide ? 190 : 54}" ry="${isWide ? 24 : 9}" fill="none" stroke="#f4c97e" stroke-width="${isWide ? 6 : 3}" opacity="0.85"/>
+      <circle cx="${isWide ? 390 : 72}" cy="${isWide ? 156 : 84}" r="${isWide ? 64 : 20}" fill="#040507" stroke="#f7d597" stroke-width="2"/>
+    </svg>`;
+  }
+  return `<svg width="100%" height="100%" viewBox="0 0 ${isWide ? 600 : 120} ${isWide ? 340 : 180}" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <linearGradient id="g-${m.id}-${isWide}" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="${c1}"/><stop offset="55%" stop-color="${c2}"/><stop offset="100%" stop-color="${c3}"/>
+      </linearGradient>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#g-${m.id}-${isWide})"/>
+    <circle cx="${isWide ? 430 : 80}" cy="${isWide ? 110 : 58}" r="${isWide ? 82 : 28}" fill="#f8d89c" opacity="0.32"/>
+    <path d="M0 ${isWide ? 240 : 132} Q ${isWide ? 180 : 40} ${isWide ? 185 : 104} ${isWide ? 380 : 84} ${isWide ? 235 : 128} T ${isWide ? 600 : 120} ${isWide ? 220 : 120} L ${isWide ? 600 : 120} ${isWide ? 340 : 180} L 0 ${isWide ? 340 : 180} Z" fill="rgba(9,10,13,0.72)"/>
+    <path d="M0 ${isWide ? 280 : 150} Q ${isWide ? 260 : 55} ${isWide ? 235 : 130} ${isWide ? 600 : 120} ${isWide ? 275 : 148} L ${isWide ? 600 : 120} ${isWide ? 340 : 180} L 0 ${isWide ? 340 : 180} Z" fill="rgba(9,10,13,0.9)"/>
+  </svg>`;
+}
+
+function renderLibrary() {
+  const m = MOVIES[currentIdx];
+  const win = document.getElementById('mcWindow');
+  win.style.setProperty('--mc-glow', m.glow1);
+  win.style.setProperty('--mc-glow-2', m.glow2);
+
+  document.getElementById('libBackdropArt').innerHTML = makePosterSVG(m, true);
+  document.getElementById('libTitle').textContent = m.title;
+  document.getElementById('libSubtitle').textContent = `${m.orig} · ${m.year} · ${m.runtime} · ${m.director}`;
+  document.getElementById('scoreImdb').textContent = m.imdb;
+  document.getElementById('votesImdb').textContent = m.imdbVotes;
+  document.getElementById('scoreDouban').textContent = m.douban;
+  document.getElementById('votesDouban').textContent = m.doubanVotes;
+  document.getElementById('libOverview').textContent = m.overview;
+  document.getElementById('primaryPlayText').textContent = m.progress === '00:00:00' ? '立即放映' : `继续播放 ${m.progress}`;
+
+  document.getElementById('libTags').innerHTML = m.tags.map((t, i) =>
+    `<span class="mc-tag ${i === 0 ? 'green' : 'dolby'}">${t}</span>`
+  ).join('');
+
+  const favBtn = document.getElementById('favBtn');
+  favBtn.classList.toggle('fav-on', m.fav);
+  document.getElementById('favBtnLabel').textContent = m.fav ? '已收藏' : '收藏';
+
+  // Stars
+  document.getElementById('starRow').innerHTML = [1,2,3,4,5].map(n => `
+    <button class="star-btn ${n <= m.myRating ? 'lit' : ''}" onclick="setMyRating(${n})" aria-label="评分 ${n} 星">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="${n <= m.myRating ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>
+    </button>
+  `).join('');
+
+  // Cartridges
+  document.getElementById('cartridgeList').innerHTML = m.sources.map((s, idx) => `
+    <div class="cartridge" onclick="playCurrentMovie(${idx})">
+      <div class="cart-left">
+        <div class="cart-icon ${s.type}">
+          ${s.type === 'local'
+            ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15h4"/></svg>'
+            : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3v7a6 6 0 0 0 12 0V3"/><path d="M4 3h4M16 3h4"/></svg>'}
+        </div>
+        <div style="min-width:0;">
+          <div class="cart-title">
+            <span>${s.name}</span>
+            <span style="font-size:10px;color:${s.type==='local'?'#39c573':'#e8a849'};">● ${s.health}</span>
+          </div>
+          <div class="cart-specs">${s.specs}</div>
+        </div>
+      </div>
+      <button class="cart-play">▶ ${s.type === 'local' ? '播放' : '秒播'}</button>
+    </div>
+  `).join('');
+
+  // Filmstrip cards
+  document.getElementById('filmCards').innerHTML = MOVIES.map((item, idx) => `
+    <div class="film-card ${idx === currentIdx ? 'active' : ''}" onclick="selectMovie(${idx})">
+      <div class="film-poster-mini">${makePosterSVG(item, false)}</div>
+      <div class="film-card-body">
+        <div class="film-frame-no">
+          <span>${item.frame} · ${item.year}</span>
+          <span>${item.sources.length} 源</span>
+        </div>
+        <div class="film-card-title">${item.title}</div>
+        <div class="film-card-scores">
+          <span class="s-imdb">IMDb ${item.imdb}</span>
+          <span class="s-douban">豆 ${item.douban}</span>
+        </div>
+      </div>
+    </div>
+  `).join('');
+
+  // Timeline view
+  const years = [...new Set(MOVIES.map(x => x.year))].sort((a,b) => b - a);
+  document.getElementById('libTimeline').innerHTML = years.map(y => {
+    const items = MOVIES.filter(x => x.year === y);
+    return `<div class="tl-year-group">
+      <div class="tl-year">${y}</div>
+      <div class="tl-items">
+        ${items.map(item => {
+          const idx = MOVIES.indexOf(item);
+          return `<div class="cartridge" onclick="selectMovie(${idx});setLibView('light');">
+            <div class="cart-left">
+              <div style="width:42px;height:56px;border-radius:6px;overflow:hidden;flex-shrink:0;">${makePosterSVG(item, false)}</div>
+              <div>
+                <div class="cart-title">${item.title} <span style="color:#9ca3b5;font-weight:400;font-size:11px;">${item.orig}</span></div>
+                <div class="cart-specs">IMDb ${item.imdb} · 豆瓣 ${item.douban} · ${item.sources.length} 个片源</div>
+              </div>
+            </div>
+            <button class="cart-play">检视</button>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function selectMovie(idx) {
+  currentIdx = idx;
+  renderLibrary();
+}
+
+function setMyRating(n) {
+  MOVIES[currentIdx].myRating = n;
+  renderLibrary();
+  showToast(`已为《${MOVIES[currentIdx].title}》打分 ${n} 星（同步写入本地 SQLite）`);
+}
+
+function toggleFavorite() {
+  MOVIES[currentIdx].fav = !MOVIES[currentIdx].fav;
+  renderLibrary();
+  showToast(MOVIES[currentIdx].fav ? `已将《${MOVIES[currentIdx].title}》加入收藏` : '已取消收藏');
+}
+
+function filterPill(el, label) {
+  document.querySelectorAll('.fpill').forEach(p => p.classList.remove('active'));
+  el.classList.add('active');
+  showToast(`放映室筛选：${label}`);
+}
+
+function setLibView(mode) {
+  document.getElementById('vbtnLight').classList.toggle('active', mode === 'light');
+  document.getElementById('vbtnTimeline').classList.toggle('active', mode === 'timeline');
+  document.getElementById('libLightTable').style.display = mode === 'light' ? 'grid' : 'none';
+  document.getElementById('libTimeline').classList.toggle('active', mode === 'timeline');
+}
+
+/* Browser Space */
+function renderBrowser() {
+  const sim = document.getElementById('webpageSim');
+  const xray = document.getElementById('xrayContent');
+  const urlEl = document.getElementById('bUrlText');
+  const syncBtn = document.getElementById('bSyncBtn');
+  const shield = document.getElementById('bShield');
+
+  if (activeBrowserTab === 'site') {
+    urlEl.textContent = 'https://4k-cinema-archive.example/movie/dune-part-two-2024';
+    syncBtn.classList.remove('show');
+    shield.style.display = 'inline-flex';
+    sim.innerHTML = `
+      <div class="web-site-banner">
+        <div>
+          <div style="font-size:14px;font-weight:700;">4K-Cinema-Archive 模拟影视资源页</div>
+          <div style="font-size:11px;color:#61697c;margin-top:2px;">原生网页充满杂乱文件名与弹窗广告 → 已由 ZReel 静默净化并经右侧 X 光雷达结构化</div>
+        </div>
+        <span class="mc-tag amber">嗅探器监听中</span>
+      </div>
+      <div style="font-size:12px;color:#9ca3b5;margin-bottom:10px;">页面原始磁力链接（传统浏览器里难以分辨清晰度与评分）：</div>
+      <div class="raw-magnet-row"><code>magnet:?xt=urn:btih:8a7f2c91...&dn=[4KHub]Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.Atmos.mkv</code><span class="mc-tag green">已嗅探</span></div>
+      <div class="raw-magnet-row"><code>magnet:?xt=urn:btih:3e91b442...&dn=Dune.Part.Two.2024.2160p.HDR10.HEVC.CHS.ENG-FRDS.mkv</code><span class="mc-tag green">已嗅探</span></div>
+      <div class="raw-magnet-row"><code>magnet:?xt=urn:btih:91cc4508...&dn=Dune.Part.Two.2024.1080p.WEB-DL.x265.DDP5.1.mkv</code><span class="mc-tag green">已嗅探</span></div>
+      <div class="raw-magnet-row"><code>magnet:?xt=urn:btih:44ad9021...&dn=Blade.Runner.2049.2017.2160p.HDR.HEVC.mkv</code><span class="mc-tag green">已嗅探</span></div>
+      <div style="margin-top:14px;padding:12px;border-radius:10px;border:1px dashed rgba(255,255,255,0.12);color:#61697c;font-size:11.5px;">
+        此处原本有 3 个全屏博彩弹窗与悬浮下载按钮，已被 WKContentRuleList 规则静默拦截。
+      </div>
+    `;
+    const m = MOVIES[0];
+    xray.innerHTML = `
+      <div class="xray-movie-card">
+        <div style="width:48px;height:66px;border-radius:6px;overflow:hidden;flex-shrink:0;">${makePosterSVG(m, false)}</div>
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:13px;font-weight:700;">${m.title} <span style="font-size:11px;color:#9ca3b5;font-weight:400;">2024</span></div>
+          <div style="font-family:'SF Mono',monospace;font-size:11px;margin:3px 0;">
+            <span style="color:#e8a849;">IMDb 8.5</span> · <span style="color:#39c573;">豆瓣 8.2</span>
+          </div>
+          <div style="font-size:10.5px;color:#9ca3b5;">雷达自动匹配 TMDB + 离线评分库</div>
+        </div>
+      </div>
+      ${[
+        { title: '2160p Remux · DV Atmos', meta: '42.6 GB · 38 Peers · 中英特效', idx: 0 },
+        { title: '2160p HDR10 · HEVC', meta: '18.4 GB · 68 Peers · 简繁中字', idx: 1 },
+        { title: '1080p WEB-DL · x265', meta: '4.8 GB · 124 Peers · 极速起播', idx: 2 }
+      ].map(item => `
+        <div class="xray-item">
+          <div class="xray-item-top">
+            <span style="font-size:12px;font-weight:600;">${item.title}</span>
+            <span style="font-size:10px;color:#39c573;">● 极速</span>
+          </div>
+          <div style="font-family:'SF Mono',monospace;font-size:10.5px;color:#9ca3b5;">${item.meta}</div>
+          <div class="xray-actions">
+            <button class="xbtn play" onclick="currentIdx=0;playCurrentMovie(${item.idx})">▶ 边下边播</button>
+            <button class="xbtn" onclick="showToast('已将《沙丘2》该磁力源收藏入放映室电影库')">★ 入库</button>
+          </div>
+        </div>
+      `).join('')}
+    `;
+  } else {
+    urlEl.textContent = 'https://movie.douban.com/mine?status=collect';
+    syncBtn.classList.add('show');
+    shield.style.display = 'none';
+    sim.innerHTML = `
+      <div class="web-site-banner" style="border-color:rgba(57,197,115,0.3);background:rgba(57,197,115,0.06);">
+        <div>
+          <div style="font-size:14px;font-weight:700;color:#39c573;">豆瓣电影 · 已检测到你的登录会话</div>
+          <div style="font-size:11.5px;color:#9ca3b5;margin-top:3px;">无需中转服务器：点击地址栏金色「同步豆瓣想看/看过 & 评分」即可在本机直接同步片单与个人评分！</div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        ${MOVIES.map(m => `
+          <div class="xray-item">
+            <div style="font-size:12.5px;font-weight:600;">${m.title} (${m.year})</div>
+            <div style="font-family:'SF Mono',monospace;font-size:11px;color:#39c573;">豆瓣评分 ${m.douban} · 我的标记：看过 ★★★★★</div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    xray.innerHTML = `
+      <div class="xray-item" style="border-color:rgba(57,197,115,0.35);">
+        <div style="font-weight:700;color:#39c573;font-size:12px;">豆瓣浏览器协同同步引擎</div>
+        <div style="font-size:11.5px;color:#9ca3b5;line-height:1.55;">
+          • 直接复用本机 WKWebView 登录态<br/>
+          • 0 中心服务器，彻底规避 IP 封禁<br/>
+          • 自动通过 IMDb ID 关联本地片库<br/>
+          • 支持增量同步“想看 / 在看 / 看过 / 短评”
+        </div>
+        <button class="xbtn play" onclick="triggerDoubanSync()">立即执行双向同步</button>
+      </div>
+    `;
+  }
+}
+
+function switchBrowserTab(tab) {
+  activeBrowserTab = tab;
+  document.getElementById('tab-site').classList.toggle('active', tab === 'site');
+  document.getElementById('tab-douban').classList.toggle('active', tab === 'douban');
+  renderBrowser();
+}
+
+function triggerDoubanSync() {
+  showToast('豆瓣协同同步完成：更新 4 部电影豆瓣评分与个人“看过”标记');
+}
+
+/* Theater Space */
+function playCurrentMovie(sourceIdx = 0) {
+  const m = MOVIES[currentIdx];
+  const src = m.sources[sourceIdx] || m.sources[0];
+  hasStartedPlayback = true;
+  isPlaying = true;
+  document.getElementById('thTitle').textContent = `${m.title} · ${m.orig}`;
+  document.getElementById('thSourceDesc').textContent = `${src.name} · ${src.specs}`;
+  document.getElementById('videoScreen').innerHTML = makePosterSVG(m, true);
+  document.getElementById('miniVideoArt').innerHTML = makePosterSVG(m, true);
+  document.getElementById('miniTitle').textContent = `正在播放：${m.title}`;
+  document.getElementById('miniMeta').textContent = src.type === 'local' ? '本地 SSD 原盘 · 点此返回剧场' : '↓ 18.6 MB/s · 点此返回剧场';
+  switchSpace('theater');
+  showToast(`KSPlayer + rqbit 已起播：${m.title} (${src.name})`);
+}
+
+function switchSpace(mode) {
+  currentSpace = mode;
+  document.querySelectorAll('.mc-mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  document.querySelectorAll('.mc-space').forEach(s => s.classList.remove('active'));
+  document.getElementById(`space-${mode}`).classList.add('active');
+
+  const mini = document.getElementById('miniStage');
+  mini.classList.toggle('show', hasStartedPlayback && mode !== 'theater');
+}
+
+function closeMiniStage() {
+  hasStartedPlayback = false;
+  isPlaying = false;
+  document.getElementById('miniStage').classList.remove('show');
+  showToast('已关闭悬浮影院微窗并暂停流缓冲');
+}
+
+function togglePlay() {
+  isPlaying = !isPlaying;
+  document.getElementById('playIconSvg').innerHTML = isPlaying
+    ? '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'
+    : '<polygon points="6 4 20 12 6 20 6 4"/>';
+}
+
+function updateScrubUI() {
+  document.getElementById('scrubPlayed').style.width = `${playedPct}%`;
+  document.getElementById('urgentPulse').style.left = `${Math.min(94, playedPct + 2)}%`;
+  const totalSec = 166 * 60;
+  const cur = Math.floor(totalSec * (playedPct / 100));
+  const h = String(Math.floor(cur / 3600)).padStart(2, '0');
+  const m = String(Math.floor((cur % 3600) / 60)).padStart(2, '0');
+  const s = String(cur % 60).padStart(2, '0');
+  document.getElementById('timeLabel').textContent = `${h}:${m}:${s} / 02:46:00`;
+}
+
+function seekClick(e) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  playedPct = Math.max(0, Math.min(99, ((e.clientX - rect.left) / rect.width) * 100));
+  const buf = document.getElementById('activeBufferChunk');
+  buf.style.left = `${Math.max(0, playedPct - 2)}%`;
+  buf.style.width = '18%';
+  updateScrubUI();
+  showToast(`rqbit 已抢占 Time-Critical 分片窗口 → 跳转至 ${Math.round(playedPct)}%`);
+}
+
+function stepTime(deltaSec) {
+  playedPct = Math.max(0, Math.min(99, playedPct + (deltaSec / (166 * 60)) * 100));
+  updateScrubUI();
+}
+
+function cycleSpeed() {
+  speedIdx = (speedIdx + 1) % speeds.length;
+  document.getElementById('speedBtn').textContent = `${speeds[speedIdx]}x`;
+  showToast(`倍速已切换为 ${speeds[speedIdx]}x（Pitch 音调保持已开启）`);
+}
+
+function updateVolume(val) {
+  const lbl = document.getElementById('volLabel');
+  lbl.textContent = `${val}%`;
+  lbl.style.color = val > 100 ? '#ef5350' : '#e8a849';
+}
+
+function toggleInspector() {
+  const el = document.getElementById('inspector');
+  const btn = document.getElementById('inspToggleBtn');
+  const isCol = el.classList.toggle('collapsed');
+  btn.classList.toggle('active', !isCol);
+}
+
+function switchInspTab(id, btn) {
+  document.querySelectorAll('.itab').forEach(t => t.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('.insp-pane').forEach(p => p.classList.remove('active'));
+  document.getElementById(`pane-${id}`).classList.add('active');
+}
+
+function applyVideoFilter(key, val) {
+  filters[key] = Number(val);
+  if (key === 'bright') document.getElementById('valBright').textContent = `${val}%`;
+  if (key === 'contrast') document.getElementById('valContrast').textContent = `${val}%`;
+  if (key === 'sat') document.getElementById('valSat').textContent = `${val}%`;
+  document.getElementById('videoScreen').style.filter =
+    `brightness(${filters.bright}%) contrast(${filters.contrast}%) saturate(${filters.sat}%)`;
+}
+
+function setEqPreset(heights, name) {
+  const bars = document.querySelectorAll('#eqBars .eq-bar');
+  bars.forEach((b, i) => { b.style.height = `${heights[i]}%`; });
+  showToast(`10 段均衡器已切换预设：${name}`);
+}
+
+function updateSubSize(val) {
+  document.getElementById('valSubSize').textContent = `${val} pt`;
+  document.getElementById('subZh').style.fontSize = `${val}px`;
+}
+
+function toggleDualSub() {
+  dualSubOn = !dualSubOn;
+  document.getElementById('subEn').style.display = dualSubOn ? 'block' : 'none';
+  showToast(dualSubOn ? '已开启中英双语字幕' : '已切换为单语中文字幕');
+}
+
+/* Omni Cmd+K */
+function openOmni() {
+  document.getElementById('omniModal').classList.add('open');
+  const inp = document.getElementById('omniInput');
+  inp.value = '';
+  renderOmni('');
+  setTimeout(() => inp.focus(), 40);
+}
+function closeOmni() { document.getElementById('omniModal').classList.remove('open'); }
+function fillDemoMagnet() {
+  const inp = document.getElementById('omniInput');
+  inp.value = 'magnet:?xt=urn:btih:8a7f2c91e34a&dn=Interstellar.2014.2160p.IMAX.HDR10.HEVC.mkv';
+  renderOmni(inp.value);
+}
+function renderOmni(q) {
+  const box = document.getElementById('omniResults');
+  if (q.trim().startsWith('magnet:?')) {
+    box.innerHTML = `
+      <div class="omni-row" style="background:rgba(232,168,73,0.14);border:1px solid rgba(232,168,73,0.4);" onclick="closeOmni();currentIdx=3;playCurrentMovie(1);">
+        <div>
+          <div style="font-weight:700;color:#e8a849;">⚡ 识别到磁力片源：《星际穿越》2160p IMAX HDR10</div>
+          <div style="font-size:11px;color:#9ca3b5;">IMDb 8.7 · 豆瓣 9.4 · rqbit 已预热 142 Peers</div>
+        </div>
+        <span class="mc-tag amber">回车秒播 ↵</span>
+      </div>`;
+    return;
+  }
+  const filtered = MOVIES.filter(m => !q || m.title.includes(q) || m.orig.toLowerCase().includes(q.toLowerCase()));
+  box.innerHTML = filtered.map(m => {
+    const idx = MOVIES.indexOf(m);
+    return `<div class="omni-row" onclick="closeOmni();selectMovie(${idx});switchSpace('library');">
+      <span>${m.title} <span style="color:#61697c;">${m.orig} (${m.year})</span></span>
+      <span style="font-family:'SF Mono',monospace;font-size:11px;color:#39c573;">IMDb ${m.imdb} · 豆 ${m.douban}</span>
+    </div>`;
+  }).join('');
+}
+
+let toastTimer;
+function showToast(msg) {
+  const t = document.getElementById('mcToast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+window.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openOmni();
+  } else if (e.key === 'Escape') {
+    closeOmni();
+  }
+});
+
+// Live playback & speed tick
+setInterval(() => {
+  const spd = (16.4 + Math.random() * 4.2).toFixed(1);
+  document.getElementById('topSpeed').textContent = `${spd} MB/s`;
+  if (isPlaying && hasStartedPlayback) {
+    playedPct = Math.min(99, playedPct + 0.03);
+    updateScrubUI();
+  }
+}, 1500);
+
+// Init
+renderLibrary();
+renderBrowser();
+document.getElementById('videoScreen').innerHTML = makePosterSVG(MOVIES[0], true);
+document.getElementById('miniVideoArt').innerHTML = makePosterSVG(MOVIES[0], true);
+updateScrubUI();
+</script>
+</body>
+</html>
