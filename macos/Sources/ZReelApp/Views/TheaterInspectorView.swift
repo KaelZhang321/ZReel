@@ -15,6 +15,7 @@ struct TheaterInspectorView: View {
     @Bindable var state: AppState
     @Binding var activeTab: TheaterInspectorTab
     @State private var onlineSubQuery: String = ""
+    @State private var selectedInspectorSeason: Int? = nil
 
     var body: some View {
         let snap = state.playerSnapshot
@@ -371,9 +372,19 @@ struct TheaterInspectorView: View {
             }
 
             if !state.activeEpisodeList.isEmpty {
+                let grouped = EpisodeOrderingService.groupBySeason(state.activeEpisodeList)
+                let curSeason = selectedInspectorSeason
+                    ?? state.activeEpisode?.seasonNumber
+                    ?? grouped.first?.season
+                    ?? 1
+                let seasonEpisodes = grouped.first(where: { $0.season == curSeason })?.episodes
+                    ?? state.activeEpisodeList
+
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("剧集选集 (\(state.activeEpisodeList.count) 集)")
+                        Text(grouped.count > 1
+                             ? "剧集选集 (\(grouped.count)季·\(state.activeEpisodeList.count)集)"
+                             : "剧集选集 (\(state.activeEpisodeList.count) 集)")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(ZReelTheme.tungsten)
                         Spacer()
@@ -383,7 +394,26 @@ struct TheaterInspectorView: View {
                             .font(.caption2)
                     }
 
-                    ForEach(state.activeEpisodeList) { ep in
+                    if grouped.count > 1 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(grouped, id: \.season) { g in
+                                    let sel = g.season == curSeason
+                                    Button("第\(g.season)季(\(g.episodes.count))") {
+                                        selectedInspectorSeason = g.season
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10, weight: sel ? .bold : .medium, design: .monospaced))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(sel ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.05), in: Capsule())
+                                    .foregroundStyle(sel ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                                }
+                            }
+                        }
+                    }
+
+                    ForEach(seasonEpisodes) { ep in
                         let isCur = state.activeEpisode?.id == ep.id
                         Button {
                             state.playEpisode(ep)

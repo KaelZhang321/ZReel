@@ -38,8 +38,12 @@ struct ContentView: View {
                         switch state.activeSpace {
                         case .library:
                             LibrarySpaceView(state: state)
+                        case .discover:
+                            DiscoverWorkspaceView(state: state)
                         case .browser:
                             BrowserSpaceView(state: state)
+                        case .iptv:
+                            IPTVWorkspaceView(state: state)
                         case .theater:
                             TheaterSpaceView(state: state)
                         }
@@ -231,7 +235,7 @@ struct ContentView: View {
                                     .foregroundStyle(ZReelTheme.doubanGreen)
                             }
                         }
-                        .padding(.horizontal, windowWidth >= 980 ? 13 : 10)
+                        .padding(.horizontal, windowWidth >= 1060 ? 11 : 8)
                         .padding(.vertical, 6)
                         .background(isActive ? ZReelTheme.tungsten.opacity(0.18) : .clear, in: Capsule())
                         .overlay(Capsule().stroke(isActive ? ZReelTheme.tungsten.opacity(0.42) : .clear, lineWidth: 1))
@@ -297,6 +301,8 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.system(size: 11))
+                    Text("历史")
+                        .font(.system(size: 10.5, weight: .semibold))
                     if !state.watchHistory.isEmpty {
                         Text("\(state.watchHistory.count)")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))

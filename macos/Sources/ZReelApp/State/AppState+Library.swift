@@ -292,51 +292,217 @@ extension AppState {
         }
     }
 
-    /// Zero-API-key IMDb enrichment for any existing item in the library.
-    func enrichWithIMDb(for item: MediaItem) async {
-        guard let database else { return }
-        isScrapingTMDB = true
-        defer { isScrapingTMDB = false }
+    /// Zero-API-key multi-engine metadata enrichment (Douban CN -> English sub_title + IMDb HD poster/rating + Offline IMDb + optional TMDB).
+    /// Handles Chinese titles (e.g. `权力的游戏`, `奥本海默`), English titles, and hybrid CN+EN filenames reliably.
+    @discardableResult
+    func enrichMetadataMultiEngine(for item: MediaItem, silent: Bool = false) async -> MediaItem {
+        guard let database else { return item }
+        var updated = item
+        let hasCJK = Self.containsCJK(item.title)
+        let targetYear: Int? = (item.releaseYear >= 1900 && item.releaseYear <= Calendar.current.component(.year, from: Date()) + 1) ? item.releaseYear : nil
+        var matchedAny = false
 
-        do {
-            let parsed = ParsedMediaFilename(
-                cleanTitle: item.title,
-                releaseYear: item.releaseYear,
-                season: item.mediaType == .tv ? 1 : nil
-            )
-            guard let meta = try await IMDbLookupService.resolveFromParsedFilename(parsed) else {
-                showToast("IMDb 未找到《\(item.title)》匹配条目")
-                return
+        // 1. Douban zero-key lookup (always run for CJK titles or when missing Douban rating/ID)
+        var englishHint: String? = nil
+        if hasCJK || updated.doubanId == nil || updated.doubanRating == nil {
+            if let douban = await DoubanSyncService.shared.lookupPublicEnrichment(
+                query: updated.title,
+                targetYear: targetYear,
+                preferredType: updated.mediaType
+            ) {
+                matchedAny = true
+                updated.doubanId = douban.doubanId
+                if !douban.title.isEmpty && (hasCJK || updated.title.isEmpty) {
+                    updated.title = douban.title
+                }
+                if !douban.subTitle.isEmpty {
+                    englishHint = douban.subTitle
+                    if updated.originalTitle.isEmpty || updated.originalTitle == item.title || updated.originalTitle.contains(".") {
+                        updated.originalTitle = douban.subTitle
+                    }
+                }
+                if let y = douban.releaseYear, y >= 1900 {
+                    updated.releaseYear = y
+                }
+                if let dbPoster = douban.posterURL, (updated.posterURL == nil || updated.posterURL?.isEmpty == true) {
+                    updated.posterURL = dbPoster
+                }
+                if let dbImdb = douban.imdbId, updated.imdbId == nil {
+                    updated.imdbId = dbImdb
+                }
+                if !douban.director.isEmpty && updated.director.isEmpty {
+                    updated.director = douban.director
+                }
+                if !douban.cast.isEmpty && updated.cast.isEmpty {
+                    updated.cast = douban.cast
+                }
+                if !douban.overview.isEmpty && (updated.overview.isEmpty || updated.overview.hasPrefix("来自 115") || updated.overview.hasPrefix("本地目录")) {
+                    updated.overview = douban.overview
+                }
+                if let dbScore = douban.score, dbScore > 0 {
+                    updated.ratings.removeAll { $0.source == .douban }
+                    updated.ratings.append(ExternalRating(
+                        mediaId: updated.id,
+                        source: .douban,
+                        score: dbScore,
+                        voteCount: douban.voteCount
+                    ))
+                }
+                updated.matchConfidence = max(updated.matchConfidence, 88)
             }
-            var updated = item
-            updated.imdbId = meta.imdbId
-            updated.title = meta.title
-            updated.originalTitle = meta.originalTitle
-            updated.releaseYear = meta.releaseYear
-            updated.runtimeMinutes = meta.runtimeMinutes
-            if !meta.director.isEmpty { updated.director = meta.director }
-            if !meta.cast.isEmpty { updated.cast = meta.cast }
-            if !meta.overview.isEmpty { updated.overview = meta.overview }
-            if let poster = meta.posterURL {
-                updated.posterURL = poster
-                if let hex = await PosterDiskCache.shared.dominantAccentHex(for: poster) {
-                    updated.accentHex = hex
+        }
+
+        // 2. IMDb zero-key enrichment (by exact IMDb ID from Douban, or English sub_title, or clean title)
+        var imdbMeta: IMDbEnrichedMetadata? = nil
+        if let knownImdbId = updated.imdbId, knownImdbId.hasPrefix("tt") {
+            imdbMeta = await IMDbLookupService.fetchDetailsById(
+                knownImdbId,
+                fallbackTitle: updated.title,
+                preferredType: updated.mediaType
+            )
+        }
+        if imdbMeta == nil {
+            var queries: [String] = []
+            if let en = englishHint, !en.isEmpty { queries.append(en) }
+            let asciiFromOriginal = Self.extractASCIIWords(from: updated.originalTitle)
+            if asciiFromOriginal.count >= 3 { queries.append(asciiFromOriginal) }
+            if !queries.contains(updated.title) { queries.append(updated.title) }
+
+            for q in queries {
+                let parsed = ParsedMediaFilename(
+                    cleanTitle: q,
+                    releaseYear: targetYear,
+                    season: updated.mediaType == .tv ? 1 : nil
+                )
+                if let resolved = try? await IMDbLookupService.resolveFromParsedFilename(parsed) {
+                    imdbMeta = resolved
+                    break
                 }
             }
-            updated.matchConfidence = meta.confidenceScore
+        }
+
+        if let meta = imdbMeta {
+            matchedAny = true
+            updated.imdbId = meta.imdbId
+            // Preserve Chinese display title if we already have one; fill originalTitle with official English title
+            if !Self.containsCJK(updated.title) && !meta.title.isEmpty {
+                updated.title = meta.title
+            }
+            if !meta.originalTitle.isEmpty {
+                updated.originalTitle = meta.originalTitle
+            }
+            if meta.releaseYear >= 1900 {
+                updated.releaseYear = meta.releaseYear
+            }
+            if meta.runtimeMinutes > 0 {
+                updated.runtimeMinutes = meta.runtimeMinutes
+            }
+            if !meta.director.isEmpty && updated.director.isEmpty {
+                updated.director = meta.director
+            }
+            if !meta.cast.isEmpty && updated.cast.isEmpty {
+                updated.cast = meta.cast
+            }
+            if !meta.overview.isEmpty && (updated.overview.isEmpty || updated.overview.hasPrefix("来自 115") || updated.overview.hasPrefix("本地目录")) {
+                updated.overview = meta.overview
+            }
+            // Prefer IMDb Amazon CDN poster when missing or when Douban poster wasn't set
+            if let imdbPoster = meta.posterURL, !imdbPoster.isEmpty {
+                if updated.posterURL == nil || updated.posterURL?.isEmpty == true {
+                    updated.posterURL = imdbPoster
+                }
+            }
+            updated.matchConfidence = max(updated.matchConfidence, meta.confidenceScore)
+
             if let score = meta.ratingScore, score > 0 {
                 updated.ratings.removeAll { $0.source == .imdb }
-                updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: score, voteCount: meta.ratingVotes))
+                updated.ratings.append(ExternalRating(
+                    mediaId: updated.id,
+                    source: .imdb,
+                    score: score,
+                    voteCount: meta.ratingVotes
+                ))
             } else if let offline = try? database.lookupImdbOfflineRating(imdbId: meta.imdbId) {
                 updated.ratings.removeAll { $0.source == .imdb }
-                updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: offline.averageRating, voteCount: offline.numVotes))
+                updated.ratings.append(ExternalRating(
+                    mediaId: updated.id,
+                    source: .imdb,
+                    score: offline.averageRating,
+                    voteCount: offline.numVotes
+                ))
             }
-            try database.upsertMediaItem(updated)
-            reloadLibrary()
-            showToast("IMDb 信息补全成功：《\(updated.title)》(\(meta.imdbId))")
-        } catch {
-            showToast("IMDb 补全失败：\(error.localizedDescription)")
         }
+
+        // 3. Extract darkroom ambient glow accent color from poster
+        if let poster = updated.posterURL, !poster.isEmpty {
+            if let hex = await PosterDiskCache.shared.dominantAccentHex(for: poster) {
+                updated.accentHex = hex
+            }
+        }
+
+        try? database.upsertMediaItem(updated)
+        reloadLibrary()
+
+        // 4. Optional TMDB Chinese enrichment if user configured TMDB API Key
+        if !tmdbAPIKey.isEmpty {
+            await scrapeTMDB(for: updated, silent: true)
+            if let latest = mediaItems.first(where: { $0.id == updated.id }) {
+                updated = latest
+            }
+        }
+
+        if !silent {
+            if matchedAny {
+                let scoreBits = [
+                    updated.imdbRating.map { String(format: "IMDb %.1f", $0.score) },
+                    updated.doubanRating.map { String(format: "豆瓣 %.1f", $0.score) }
+                ].compactMap { $0 }.joined(separator: " · ")
+                showToast("已补全《\(updated.title)》封面与信息\(scoreBits.isEmpty ? "" : "（\(scoreBits)）")")
+            } else {
+                showToast("暂未自动命中《\(item.title)》，可点击「评分与纠偏 → 手动纠偏」搜索绑定")
+            }
+        }
+        return updated
+    }
+
+    /// Zero-API-key IMDb + Douban enrichment for any existing item in the library.
+    func enrichWithIMDb(for item: MediaItem) async {
+        isScrapingTMDB = true
+        defer { isScrapingTMDB = false }
+        _ = await enrichMetadataMultiEngine(for: item, silent: false)
+    }
+
+    /// Batch backfills missing posters & ratings for all library items (especially previously imported 115/local videos).
+    func backfillMissingMetadataForLibrary() async {
+        let targets = mediaItems.filter { ($0.posterURL?.isEmpty ?? true) || $0.ratings.isEmpty }
+        guard !targets.isEmpty else {
+            showToast("当前片库全部影片均已有封面与评分")
+            return
+        }
+        isScrapingTMDB = true
+        defer { isScrapingTMDB = false }
+        var enrichedCount = 0
+        for (idx, item) in targets.enumerated() {
+            showToast("正在补全封面与评分 (\(idx + 1)/\(targets.count))：\(item.title)")
+            let res = await enrichMetadataMultiEngine(for: item, silent: true)
+            if (res.posterURL?.isEmpty == false) || !res.ratings.isEmpty {
+                enrichedCount += 1
+            }
+        }
+        showToast("批量补全完成：成功更新 \(enrichedCount)/\(targets.count) 部影片的封面与评分")
+    }
+
+    private static func containsCJK(_ text: String) -> Bool {
+        text.unicodeScalars.contains { s in
+            (0x4E00...0x9FFF).contains(s.value) || (0x3400...0x4DBF).contains(s.value)
+        }
+    }
+
+    private static func extractASCIIWords(from text: String) -> String {
+        let parsed = MediaFilenameParser.parse(text).cleanTitle
+        let ascii = String(parsed.unicodeScalars.map { ($0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == " ")) ? Character($0) : " " })
+        return ascii.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func deleteMediaItem(_ item: MediaItem) {

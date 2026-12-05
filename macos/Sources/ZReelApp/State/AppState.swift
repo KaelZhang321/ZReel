@@ -7,14 +7,18 @@ import ZReelCore
 
 enum SpatialMode: String, CaseIterable, Identifiable {
     case library = "放映室"
-    case browser = "磁力猎手"
+    case discover = "热播发现"
+    case browser = "磁力聚合"
+    case iptv = "IPTV 直播"
     case theater = "影院剧场"
 
     var id: String { rawValue }
     var systemImage: String {
         switch self {
         case .library: return "film.stack"
+        case .discover: return "flame.fill"
         case .browser: return "safari"
+        case .iptv: return "tv"
         case .theater: return "play.rectangle.fill"
         }
     }
@@ -223,6 +227,9 @@ final class AppState {
     var cloud115BrowserFiles: [Cloud115FileItem] = []
     var cloud115FolderStack: [(cid: String, name: String)] = [("0", "根目录")]
     var isLoading115Files: Bool = false
+    var isScanning115Folder: Bool = false
+    var cloud115ScanStatusText: String = ""
+    var cloud115ScanTask: Task<Void, Never>?
     var activeCloud115StreamURL: URL?
 
     // Secure Keychain-Backed Secrets & Preferences

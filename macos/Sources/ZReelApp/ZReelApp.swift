@@ -55,10 +55,14 @@ struct ZReelApp: App {
 
                 Button("放映室") { state.activeSpace = .library }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("磁力猎手") { state.activeSpace = .browser }
+                Button("热播发现") { state.activeSpace = .discover }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("影院剧场") { state.activeSpace = .theater }
+                Button("磁力聚合") { state.activeSpace = .browser }
                     .keyboardShortcut("3", modifiers: .command)
+                Button("IPTV 直播") { state.activeSpace = .iptv }
+                    .keyboardShortcut("4", modifiers: .command)
+                Button("影院剧场") { state.activeSpace = .theater }
+                    .keyboardShortcut("5", modifiers: .command)
             }
         }
     }

@@ -43,6 +43,49 @@ public struct DoubanSyncSummary: Equatable, Sendable {
     }
 }
 
+public struct DoubanEnrichedMetadata: Equatable, Sendable {
+    public let doubanId: String
+    public let title: String
+    public let subTitle: String
+    public let releaseYear: Int?
+    public let mediaType: MediaType
+    public let posterURL: String?
+    public let score: Double?
+    public let voteCount: Int
+    public let imdbId: String?
+    public let director: String
+    public let cast: [String]
+    public let overview: String
+
+    public init(
+        doubanId: String,
+        title: String,
+        subTitle: String = "",
+        releaseYear: Int? = nil,
+        mediaType: MediaType = .movie,
+        posterURL: String? = nil,
+        score: Double? = nil,
+        voteCount: Int = 0,
+        imdbId: String? = nil,
+        director: String = "",
+        cast: [String] = [],
+        overview: String = ""
+    ) {
+        self.doubanId = doubanId
+        self.title = title
+        self.subTitle = subTitle
+        self.releaseYear = releaseYear
+        self.mediaType = mediaType
+        self.posterURL = posterURL
+        self.score = score
+        self.voteCount = voteCount
+        self.imdbId = imdbId
+        self.director = director
+        self.cast = cast
+        self.overview = overview
+    }
+}
+
 /// Dual-channel Douban rating & watchlist synchronization service:
 /// - Channel A: Rate-limited no-login public lookup (<= 1 req / 3s)
 /// - Channel B: Built-in WKWebView DOM cooperative sync (reuses user's real browser session, zero server proxy)
@@ -164,6 +207,199 @@ public actor DoubanSyncService {
             doubanId: first.id,
             title: first.title,
             releaseYear: first.year.flatMap(Int.init)
+        )
+    }
+
+    /// Zero-API-key rich metadata lookup via Douban public suggest + subject JSON-LD.
+    /// Ideal for Chinese/CJK titles (returns Chinese title, English `sub_title`, poster, Douban score & IMDb ID).
+    public func lookupPublicEnrichment(
+        query: String,
+        targetYear: Int? = nil,
+        preferredType: MediaType? = nil
+    ) async -> DoubanEnrichedMetadata? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let elapsed = Date().timeIntervalSince(lastRequestDate)
+        if elapsed < 1.2 {
+            try? await Task.sleep(nanoseconds: UInt64((1.2 - elapsed) * 1_000_000_000))
+        }
+        lastRequestDate = Date()
+
+        guard let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let suggestURL = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)") else {
+            return nil
+        }
+
+        var req = URLRequest(url: suggestURL)
+        req.timeoutInterval = 8.0
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let base = Self.parseSuggestResponse(data: data, targetYear: targetYear, preferredType: preferredType) else {
+            return nil
+        }
+
+        // Best-effort subject page fetch for Douban rating, overview, director, cast, HD poster & IMDb ID
+        guard let pageURL = URL(string: "https://movie.douban.com/subject/\(base.doubanId)/") else {
+            return base
+        }
+        var pageReq = URLRequest(url: pageURL)
+        pageReq.timeoutInterval = 8.0
+        pageReq.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        pageReq.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+
+        if let (pageData, pageResp) = try? await URLSession.shared.data(for: pageReq),
+           let pageHTTP = pageResp as? HTTPURLResponse, pageHTTP.statusCode == 200,
+           let html = String(data: pageData, encoding: .utf8) {
+            return Self.parseSubjectPageMetadata(html: html, fallback: base)
+        }
+        return base
+    }
+
+    public static func parseSuggestResponse(
+        data: Data,
+        targetYear: Int? = nil,
+        preferredType: MediaType? = nil
+    ) -> DoubanEnrichedMetadata? {
+        struct SuggestItem: Decodable {
+            let id: String
+            let title: String
+            let sub_title: String?
+            let year: String?
+            let img: String?
+            let type: String?
+            let episode: String?
+        }
+
+        guard let list = try? JSONDecoder().decode([SuggestItem].self, from: data), !list.isEmpty else {
+            return nil
+        }
+        let mediaOnly = list.filter { $0.type == "movie" || $0.type == nil }
+        let pool = mediaOnly.isEmpty ? list : mediaOnly
+
+        let best = pool.max { a, b in
+            let scoreA = Self.scoreSuggest(yearStr: a.year, episode: a.episode, targetYear: targetYear, preferredType: preferredType)
+            let scoreB = Self.scoreSuggest(yearStr: b.year, episode: b.episode, targetYear: targetYear, preferredType: preferredType)
+            return scoreA < scoreB
+        } ?? pool[0]
+
+        let isTV = !(best.episode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let poster = best.img.flatMap { $0.hasPrefix("http") ? $0.replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/") : nil }
+        return DoubanEnrichedMetadata(
+            doubanId: best.id,
+            title: best.title.trimmingCharacters(in: .whitespacesAndNewlines),
+            subTitle: (best.sub_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            releaseYear: best.year.flatMap { Int($0.prefix(4)) },
+            mediaType: isTV ? .tv : (preferredType ?? .movie),
+            posterURL: poster
+        )
+    }
+
+    private static func scoreSuggest(
+        yearStr: String?,
+        episode: String?,
+        targetYear: Int?,
+        preferredType: MediaType?
+    ) -> Int {
+        var score = 0
+        let hasEp = !(episode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let preferredType {
+            if (preferredType == .tv && hasEp) || (preferredType == .movie && !hasEp) {
+                score += 20
+            }
+        }
+        if let targetYear, let yStr = yearStr, let y = Int(yStr.prefix(4)) {
+            if y == targetYear { score += 30 }
+            else if abs(y - targetYear) <= 1 { score += 15 }
+        }
+        return score
+    }
+
+    public static func parseSubjectPageMetadata(
+        html: String,
+        fallback: DoubanEnrichedMetadata
+    ) -> DoubanEnrichedMetadata {
+        var poster = fallback.posterURL
+        var score = fallback.score
+        var votes = fallback.voteCount
+        var director = fallback.director
+        var cast = fallback.cast
+        var overview = fallback.overview
+        var imdbId = fallback.imdbId
+        var mediaType = fallback.mediaType
+        var year = fallback.releaseYear
+
+        // Extract IMDb ID (`tt1234567`) from Douban #info block
+        if let regex = try? NSRegularExpression(pattern: #"\b(tt\d{7,9})\b"#),
+           let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+           let r = Range(match.range(at: 1), in: html) {
+            imdbId = String(html[r])
+        }
+
+        // Extract Schema.org JSON-LD block
+        let ldPattern = #"<script\s+type="application/ld\+json"[^>]*>([\s\S]*?)</script>"#
+        if let regex = try? NSRegularExpression(pattern: ldPattern, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+           let r = Range(match.range(at: 1), in: html) {
+            let rawJSON = String(html[r])
+                .replacingOccurrences(of: "\r", with: "")
+                .replacingOccurrences(of: "\n", with: " ")
+            if let data = rawJSON.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let typeStr = obj["@type"] as? String, typeStr.lowercased().contains("tv") {
+                    mediaType = .tv
+                }
+                if let img = obj["image"] as? String, img.hasPrefix("http") {
+                    poster = img.replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
+                }
+                if let desc = obj["description"] as? String, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    overview = desc.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let pub = obj["datePublished"] as? String, pub.count >= 4, let y = Int(pub.prefix(4)) {
+                    year = y
+                }
+                if let agg = obj["aggregateRating"] as? [String: Any] {
+                    if let rv = agg["ratingValue"] as? String, let d = Double(rv), d > 0 {
+                        score = d
+                    } else if let d = agg["ratingValue"] as? Double, d > 0 {
+                        score = d
+                    }
+                    if let rc = agg["ratingCount"] as? String, let v = Int(rc) {
+                        votes = v
+                    } else if let v = agg["ratingCount"] as? Int {
+                        votes = v
+                    }
+                }
+                if let dirs = obj["director"] as? [[String: Any]],
+                   let firstDir = dirs.first?["name"] as? String {
+                    director = firstDir.split(separator: " ").first.map(String.init) ?? firstDir
+                }
+                if let actors = obj["actor"] as? [[String: Any]] {
+                    let names = actors.prefix(6).compactMap { a -> String? in
+                        guard let n = a["name"] as? String else { return nil }
+                        return n.split(separator: " ").first.map(String.init) ?? n
+                    }
+                    if !names.isEmpty { cast = names }
+                }
+            }
+        }
+
+        return DoubanEnrichedMetadata(
+            doubanId: fallback.doubanId,
+            title: fallback.title,
+            subTitle: fallback.subTitle,
+            releaseYear: year,
+            mediaType: mediaType,
+            posterURL: poster,
+            score: score,
+            voteCount: votes,
+            imdbId: imdbId,
+            director: director,
+            cast: cast,
+            overview: overview
         )
     }
 

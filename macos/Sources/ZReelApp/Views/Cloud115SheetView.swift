@@ -311,6 +311,30 @@ struct Cloud115SheetView: View {
                     .foregroundStyle(ZReelTheme.textSecondary)
                     .lineLimit(1)
                 Spacer()
+
+                if state.hasCloud115Configured {
+                    Button {
+                        let cur = state.cloud115FolderStack.last ?? ("0", "根目录")
+                        state.scanCloud115Folder(cid: cur.cid, folderName: cur.name)
+                    } label: {
+                        HStack(spacing: 4) {
+                            if state.isScanning115Folder {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "folder.badge.plus")
+                            }
+                            Text(state.isScanning115Folder ? "扫描中..." : "扫描当前目录全部入库")
+                        }
+                        .font(.caption.bold())
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.cyan)
+                    .foregroundStyle(ZReelTheme.void)
+                    .controlSize(.small)
+                    .disabled(state.isScanning115Folder)
+                    .help("递归扫描当前 115 目录与全部子文件夹，自动按美剧分季汇总与电影归类，并自动刮削豆瓣/IMDb 封面与评分")
+                }
+
                 Button {
                     let cid = state.cloud115FolderStack.last?.cid ?? "0"
                     Task { await state.loadCloud115Folder(cid: cid) }
@@ -323,6 +347,27 @@ struct Cloud115SheetView: View {
                 .disabled(state.isLoading115Files || !state.hasCloud115Configured)
             }
             .padding(.horizontal, 16)
+
+            if state.isScanning115Folder {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini).tint(Color.cyan)
+                    Text(state.cloud115ScanStatusText.isEmpty ? "正在扫描 115 目录..." : state.cloud115ScanStatusText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color.cyan)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("取消") {
+                        state.cancelCloud115FolderScan()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.cyan.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.35), lineWidth: 1))
+                .padding(.horizontal, 16)
+            }
 
             if !state.hasCloud115Configured {
                 emptyCloudPlaceholder("配置 115 Cookie 后即可直接浏览云盘目录并点播视频")
@@ -358,6 +403,16 @@ struct Cloud115SheetView: View {
                                 Spacer()
 
                                 if item.isDirectory {
+                                    Button("扫描入库") {
+                                        state.scanCloud115Folder(cid: item.fileId, folderName: item.name)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(Color.cyan)
+                                    .foregroundStyle(ZReelTheme.void)
+                                    .controlSize(.small)
+                                    .disabled(state.isScanning115Folder)
+                                    .help("递归扫描「\(item.name)」内全部影片与多季剧集，汇总入库并自动匹配封面评分")
+
                                     Button("进入") {
                                         Task { await state.loadCloud115Folder(cid: item.fileId, name: item.name, pushToStack: true) }
                                     }
@@ -365,10 +420,11 @@ struct Cloud115SheetView: View {
                                     .controlSize(.small)
                                 } else if item.isVideo {
                                     Button("入库") {
-                                        Task { await state.playCloud115File(item, saveToLibrary: true) }
+                                        Task { await state.ingestCloud115FileToLibrary(item) }
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
+                                    .help("添加至个人放映室并自动刮削豆瓣/IMDb 封面与评分")
 
                                     Button("▶ 播放") {
                                         Task { await state.playCloud115File(item, saveToLibrary: false) }

@@ -200,6 +200,30 @@ public enum IMDbLookupService {
         return parsed
     }
 
+    /// Directly fetches IMDb metadata/poster/rating for a known `tt...` IMDb ID (e.g. discovered from Douban).
+    public static func fetchDetailsById(
+        _ imdbId: String,
+        fallbackTitle: String = "",
+        preferredType: MediaType = .movie
+    ) async -> IMDbEnrichedMetadata? {
+        let cleaned = imdbId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.hasPrefix("tt") else { return nil }
+        let candidate = IMDbSearchCandidate(
+            id: cleaned,
+            title: fallbackTitle,
+            mediaType: preferredType,
+            releaseYear: nil,
+            starring: [],
+            posterURL: nil,
+            confidenceScore: 95
+        )
+        let details = await fetchDetails(for: candidate)
+        if details.posterURL == nil && details.ratingScore == nil && details.overview.isEmpty {
+            return nil
+        }
+        return details
+    }
+
     /// Convenience one-shot lookup from a parsed magnet/video filename directly to enriched IMDb metadata.
     public static func resolveFromParsedFilename(_ parsed: ParsedMediaFilename) async throws -> IMDbEnrichedMetadata? {
         let preferredType: MediaType = (parsed.season != nil || parsed.episode != nil) ? .tv : .movie

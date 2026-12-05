@@ -1158,6 +1158,100 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(pair.next?.title, "焦点访谈")
     }
 
+    func testDoubanPublicSuggestAndSubjectJSONLDEnrichment() throws {
+        let suggestJSON = """
+        [
+          {
+            "id": "3016187",
+            "title": "权力的游戏 第一季",
+            "sub_title": "Game of Thrones",
+            "year": "2011",
+            "img": "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p12345.jpg",
+            "type": "movie",
+            "episode": "10"
+          }
+        ]
+        """
+        let base = try XCTUnwrap(DoubanSyncService.parseSuggestResponse(
+            data: Data(suggestJSON.utf8),
+            targetYear: 2011,
+            preferredType: .tv
+        ))
+        XCTAssertEqual(base.doubanId, "3016187")
+        XCTAssertEqual(base.subTitle, "Game of Thrones")
+        XCTAssertEqual(base.mediaType, .tv)
+        XCTAssertTrue(base.posterURL?.contains("/l_ratio_poster/") == true)
+
+        let html = """
+        <html><body>
+        <div id="info"><span>IMDb:</span> tt0944947</div>
+        <script type="application/ld+json">
+        {
+          "@type": "TVSeries",
+          "name": "权力的游戏 第一季",
+          "image": "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p99999.jpg",
+          "datePublished": "2011-04-17",
+          "description": "故事发生在维斯特洛大陆七大王国。",
+          "director": [{"name": "蒂莫西·范·帕腾 Tim Van Patten"}],
+          "actor": [{"name": "肖恩·宾 Sean Bean"}, {"name": "艾米莉亚·克拉克 Emilia Clarke"}],
+          "aggregateRating": {"ratingValue": "9.5", "ratingCount": "620000"}
+        }
+        </script>
+        </body></html>
+        """
+        let enriched = DoubanSyncService.parseSubjectPageMetadata(html: html, fallback: base)
+        XCTAssertEqual(enriched.imdbId, "tt0944947")
+        XCTAssertEqual(enriched.score ?? 0, 9.5, accuracy: 0.01)
+        XCTAssertEqual(enriched.voteCount, 620000)
+        XCTAssertEqual(enriched.director, "蒂莫西·范·帕腾")
+        XCTAssertEqual(enriched.cast.count, 2)
+        XCTAssertTrue(enriched.overview.contains("维斯特洛"))
+    }
+
+    func testMultiSeasonCloud115FolderGroupingAndEpisodeSeasonExtraction() throws {
+        XCTAssertEqual(EpisodeOrderingService.extractSeasonNumber(fromFolderName: "Season 2"), 2)
+        XCTAssertEqual(EpisodeOrderingService.extractSeasonNumber(fromFolderName: "S03"), 3)
+        XCTAssertEqual(EpisodeOrderingService.extractSeasonNumber(fromFolderName: "第十二季"), 12)
+        XCTAssertEqual(EpisodeOrderingService.extractSeasonNumber(fromFolderName: "第4季"), 4)
+
+        let scanned: [Cloud115ScannedVideo] = [
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "1", categoryId: "10", pickCode: "pc_s1e1", name: "01.mkv", sizeBytes: 2_100_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "权力的游戏 (2011)", "Season 1"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "2", categoryId: "10", pickCode: "pc_s1e2", name: "02.mkv", sizeBytes: 2_200_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "权力的游戏 (2011)", "Season 1"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "3", categoryId: "20", pickCode: "pc_s2e1", name: "第01集.mp4", sizeBytes: 2_500_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "权力的游戏 (2011)", "第二季"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "4", categoryId: "30", pickCode: "pc_s3e9", name: "Game.of.Thrones.S03E09.2160p.mkv", sizeBytes: 4_800_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "权力的游戏 (2011)", "S03"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "5", categoryId: "40", pickCode: "pc_mov1", name: "奥本海默.2023.2160p.HDR.mkv", sizeBytes: 18_000_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["电影"]
+            )
+        ]
+
+        let grouped = Cloud115Service.groupScannedVideos(scanned)
+        XCTAssertEqual(grouped.count, 2)
+
+        let tv = try XCTUnwrap(grouped.first { $0.mediaType == .tv })
+        XCTAssertEqual(tv.title, "权力的游戏")
+        XCTAssertEqual(tv.releaseYear, 2011)
+        XCTAssertEqual(tv.seasonCount, 3)
+        XCTAssertEqual(tv.episodes.count, 4)
+        XCTAssertEqual(tv.episodes.map { "\($0.seasonNumber)-\($0.episodeNumber)" }, ["1-1", "1-2", "2-1", "3-9"])
+
+        let movie = try XCTUnwrap(grouped.first { $0.mediaType == .movie })
+        XCTAssertEqual(movie.title, "奥本海默")
+        XCTAssertEqual(movie.releaseYear, 2023)
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

@@ -38,6 +38,12 @@ public actor PosterDiskCache {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
         req.timeoutInterval = 12.0
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        if let host = url.host?.lowercased(), host.contains("douban") {
+            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        } else if let host = url.host?.lowercased(), host.contains("bgm.tv") || host.contains("bangumi") {
+            req.setValue("https://bgm.tv/", forHTTPHeaderField: "Referer")
+        }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200...299).contains(http.statusCode),

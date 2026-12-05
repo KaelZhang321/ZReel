@@ -69,17 +69,22 @@ public enum LocalDirectoryScanner {
             }
 
             let parsed = MediaFilenameParser.parse(fileURL.lastPathComponent)
+            let relPathComponents = fileURL.deletingLastPathComponent().pathComponents.filter { $0 != "/" }
+            let parentFolders = Array(relPathComponents.suffix(3))
             let adjacentSubs = SubtitleParser.discoverAdjacentSubtitles(for: fileURL)
             let hasZhSub = parsed.hasZhSub || adjacentSubs.contains { sub in
                 let n = sub.lastPathComponent.lowercased()
                 return n.contains("chs") || n.contains("cht") || n.contains("zh") || n.contains("中")
             }
 
-            let se = EpisodeOrderingService.extractSeasonAndEpisode(from: fileURL.lastPathComponent)
+            let se = EpisodeOrderingService.extractSeasonAndEpisode(from: fileURL.lastPathComponent, folderPath: parentFolders)
+            let inferred = EpisodeOrderingService.inferSeriesTitleAndYear(filename: fileURL.lastPathComponent, folderPath: parentFolders)
+            let resolvedTitle = inferred.title.isEmpty ? parsed.cleanTitle : inferred.title
+            let resolvedYear = inferred.releaseYear ?? parsed.releaseYear
             let mediaType: MediaType = (se != nil || parsed.season != nil || parsed.episode != nil) ? .tv : .movie
             let existingTV: MediaItem? = (mediaType == .tv)
                 ? (try? database.fetchAllMedia()).flatMap { all in
-                    all.first { $0.mediaType == .tv && $0.title.caseInsensitiveCompare(parsed.cleanTitle) == .orderedSame }
+                    all.first { $0.mediaType == .tv && $0.title.caseInsensitiveCompare(resolvedTitle) == .orderedSame }
                 }
                 : nil
 
@@ -133,9 +138,9 @@ public enum LocalDirectoryScanner {
                 id: mediaId,
                 frameCode: frameCode,
                 mediaType: mediaType,
-                title: parsed.cleanTitle,
+                title: resolvedTitle,
                 originalTitle: fileURL.deletingPathExtension().lastPathComponent,
-                releaseYear: parsed.releaseYear ?? 2024,
+                releaseYear: resolvedYear ?? 2024,
                 runtimeMinutes: mediaType == .tv ? 50 : 120,
                 director: "",
                 overview: "本地目录扫描入库：\(fileURL.lastPathComponent)\(adjacentSubs.isEmpty ? "" : "（自动发现 \(adjacentSubs.count) 份外挂字幕）")",

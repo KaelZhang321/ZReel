@@ -335,6 +335,7 @@ extension AppState {
         activeEpisode = episode
         hasAppliedIntroSkipForCurrentItem = false
         hasTriggeredOutroSkipForCurrentItem = false
+        streamLoadErrorMessage = nil
         activeSpace = .theater
 
         if episode.sourceType == .localFile {
@@ -345,8 +346,51 @@ extension AppState {
             }
             playerEngine.load(url: url)
             showToast("正在播放 \(episode.codeLabel)：\(episode.title)")
+        } else if episode.sourceType == .cloud115 {
+            let media = activePlayingMedia ?? mediaItems.first(where: { $0.id == episode.mediaId }) ?? MediaItem(
+                id: episode.mediaId,
+                mediaType: .tv,
+                title: episode.title
+            )
+            activePlayingMedia = media
+            if activeEpisodeList.isEmpty && !media.episodes.isEmpty {
+                activeEpisodeList = media.episodes
+            }
+            let parsed = MediaFilenameParser.parse(episode.title)
+            let epSource = MediaSource(
+                id: "ep-\(episode.id)",
+                mediaId: media.id,
+                sourceType: .cloud115,
+                displayName: "115 云端 · \(episode.codeLabel)",
+                uri: episode.uri,
+                fileSize: episode.fileSize,
+                resolution: parsed.resolution,
+                dynamicRange: parsed.dynamicRange,
+                videoCodec: parsed.videoCodec,
+                audioCodec: parsed.audioCodec,
+                hasZhSub: parsed.hasZhSub,
+                peersCount: 999,
+                isAvailable: true
+            )
+            activePlayingSource = epSource
+            activeSkipPolicy = (try? database?.fetchSkipPolicy(mediaId: media.id)) ?? MediaSkipPolicy(mediaId: media.id)
+            playbackLaunchTask?.cancel()
+            isPreparingStream = true
+            streamLoadingStageText = "正在解析 115 云端剧集 \(episode.codeLabel)..."
+            playbackLaunchTask = Task {
+                await startCloud115Playback(media: media, source: epSource)
+            }
         } else if episode.sourceType == .hlsStream {
-            if let media = activePlayingMedia, let src = activePlayingSource {
+            if let media = activePlayingMedia ?? mediaItems.first(where: { $0.id == episode.mediaId }) {
+                activePlayingMedia = media
+                let src = activePlayingSource ?? media.sources.first ?? MediaSource(
+                    id: "ep-hls-\(episode.id)",
+                    mediaId: media.id,
+                    sourceType: .hlsStream,
+                    displayName: "HLS · \(episode.codeLabel)",
+                    uri: episode.uri
+                )
+                activePlayingSource = src
                 playbackLaunchTask?.cancel()
                 isPreparingStream = true
                 streamLoadingStageText = "正在切换剧集 \(episode.codeLabel)（\(episode.title)）..."

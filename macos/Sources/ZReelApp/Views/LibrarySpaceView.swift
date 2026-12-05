@@ -13,6 +13,7 @@ struct LibrarySpaceView: View {
     @State private var inlineMagnetInput: String = ""
     @State private var hoveredSourceId: String?
     @State private var hoveredGridId: String?
+    @State private var selectedSeasonByMedia: [String: Int] = [:]
 
     var body: some View {
         GeometryReader { geo in
@@ -243,7 +244,12 @@ struct LibrarySpaceView: View {
                 }
 
                 Menu {
-                    Button("扫描本地电影文件夹...") { state.pickAndScanLocalDirectory() }
+                    Button("扫描本地电影/剧集文件夹...") { state.pickAndScanLocalDirectory() }
+                    Button("扫描 115 云盘目录全部入库...") { state.showingCloud115Sheet = true }
+                    Button("一键补全缺失封面与评分（豆瓣+IMDb）") {
+                        Task { await state.backfillMissingMetadataForLibrary() }
+                    }
+                    Divider()
                     Button("导入豆瓣 / IMDb CSV 片单...") { state.pickAndImportRatingsCSV() }
                     Button(state.imdbOfflineCount > 0 ? "更新 IMDb 离线评分库（当前 \(state.imdbOfflineCount / 1000)k）" : "同步 IMDb 离线评分库...") {
                         Task { await state.syncIMDbOfflineDataset() }
@@ -480,7 +486,7 @@ struct LibrarySpaceView: View {
         let rackWidth = min(380, max(280, width * 0.29))
 
         return ScrollView(.vertical, showsIndicators: false) {
-            Group {
+            VStack(alignment: .leading, spacing: 18) {
                 if isWide {
                     HStack(alignment: .top, spacing: 24) {
                         posterCard(media, width: posterW, height: posterH)
@@ -500,6 +506,10 @@ struct LibrarySpaceView: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
+
+                if !media.episodes.isEmpty {
+                    tvSeasonsAndEpisodesSection(media)
+                }
             }
             .padding(.horizontal, hPad)
             .padding(.vertical, 14)
@@ -511,6 +521,10 @@ struct LibrarySpaceView: View {
         VStack(alignment: .leading, spacing: 10) {
             FlowLayout(spacing: 6, rowSpacing: 6) {
                 badge("已入库 · \(media.sources.count) 源", color: ZReelTheme.doubanGreen)
+                if !media.episodes.isEmpty {
+                    let seasons = Set(media.episodes.map(\.seasonNumber)).count
+                    badge("剧集 · 共 \(seasons) 季 \(media.episodes.count) 集", color: .cyan, mono: true)
+                }
                 if let first = media.sources.first {
                     badge("\(first.resolution) \(first.dynamicRange)", color: ZReelTheme.dolbySilver, mono: true)
                     badge(first.audioCodec, color: ZReelTheme.dolbySilver, mono: true)
@@ -751,30 +765,141 @@ struct LibrarySpaceView: View {
                 .fixedSize()
             }
             .padding(.top, 4)
+        }
+    }
 
-            if !media.episodes.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(media.episodes) { ep in
-                            Button {
-                                state.activePlayingMedia = media
-                                state.activeEpisodeList = media.episodes
-                                state.playEpisode(ep)
-                            } label: {
-                                Text(ep.codeLabel)
-                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 6))
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(ZReelTheme.tungsten.opacity(0.35), lineWidth: 1))
-                                    .foregroundStyle(ZReelTheme.tungsten)
+    // MARK: - Multi-Season TV Series Browser (Series -> Season Tabs -> Episodes Grid)
+
+    private func tvSeasonsAndEpisodesSection(_ media: MediaItem) -> some View {
+        let grouped = EpisodeOrderingService.groupBySeason(media.episodes)
+        let activeSeason = selectedSeasonByMedia[media.id]
+            ?? (state.activePlayingMedia?.id == media.id ? state.activeEpisode?.seasonNumber : nil)
+            ?? grouped.first?.season
+            ?? 1
+        let activeEpisodes = grouped.first(where: { $0.season == activeSeason })?.episodes
+            ?? grouped.first?.episodes
+            ?? []
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Label("分季选集 · 共 \(grouped.count) 季 \(media.episodes.count) 集", systemImage: "tv.fill")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(ZReelTheme.tungsten)
+
+                Spacer()
+
+                if let firstEp = activeEpisodes.first {
+                    Button {
+                        state.activePlayingMedia = media
+                        state.activeEpisodeList = media.episodes
+                        state.playEpisode(firstEp)
+                    } label: {
+                        Label("从第 \(activeSeason) 季第 \(firstEp.episodeNumber) 集开始放映", systemImage: "play.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(ZReelTheme.void)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(ZReelTheme.tungsten, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Season selector tabs
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(grouped, id: \.season) { group in
+                        let isSelected = group.season == activeSeason
+                        Button {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                selectedSeasonByMedia[media.id] = group.season
                             }
-                            .buttonStyle(.plain)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text("第 \(group.season) 季")
+                                    .font(.system(size: 12, weight: isSelected ? .bold : .medium))
+                                Text("\(group.episodes.count) 集")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .opacity(0.8)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(isSelected ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected ? ZReelTheme.tungsten.opacity(0.6) : ZReelTheme.hairline, lineWidth: 1))
+                            .foregroundStyle(isSelected ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.top, 2)
             }
+
+            // Episodes grid for the chosen season
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: 10)],
+                spacing: 10
+            ) {
+                ForEach(activeEpisodes) { ep in
+                    let isPlayingThis = state.activePlayingMedia?.id == media.id && state.activeEpisode?.id == ep.id
+                    let is115 = ep.sourceType == .cloud115
+                    let badgeAccent: Color = isPlayingThis ? ZReelTheme.tungsten : (is115 ? .cyan : ZReelTheme.doubanGreen)
+                    Button {
+                        state.activePlayingMedia = media
+                        state.activeEpisodeList = media.episodes
+                        state.playEpisode(ep)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(String(format: "E%02d", ep.episodeNumber))
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .frame(width: 40, height: 34)
+                                .background(badgeAccent.opacity(isPlayingThis ? 0.28 : 0.14), in: RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(badgeAccent.opacity(0.45), lineWidth: 1))
+                                .foregroundStyle(badgeAccent)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(ep.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(ZReelTheme.textPrimary)
+                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    Text(ep.codeLabel)
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(ZReelTheme.textMuted)
+                                    Text(episodeSourceLabel(ep.sourceType))
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(badgeAccent)
+                                    if ep.fileSize > 0 {
+                                        Text(ByteCountFormatter.string(fromByteCount: ep.fileSize, countStyle: .file))
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundStyle(ZReelTheme.textMuted)
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: isPlayingThis ? "waveform" : "play.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(badgeAccent)
+                        }
+                        .padding(9)
+                        .background(isPlayingThis ? ZReelTheme.tungsten.opacity(0.14) : ZReelTheme.cartridge.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(isPlayingThis ? ZReelTheme.tungsten.opacity(0.6) : ZReelTheme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("播放 \(media.title) \(ep.codeLabel)")
+                }
+            }
+        }
+        .padding(14)
+        .background(ZReelTheme.surface.opacity(0.86), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+    }
+
+    private func episodeSourceLabel(_ type: SourceType) -> String {
+        switch type {
+        case .cloud115: return "115 云端"
+        case .localFile: return "本地"
+        case .hlsStream: return "HLS"
+        case .torrent: return "种子"
+        case .magnet: return "磁力"
         }
     }
 
@@ -1021,16 +1146,29 @@ struct LibrarySpaceView: View {
                         state.libraryViewStyle = .lightTable
                     } label: {
                         VStack(alignment: .leading, spacing: 7) {
-                            CachedPosterView(media: item, width: 156, height: 226, cornerRadius: 10)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(
-                                            hovered || item.id == state.selectedMedia?.id ? ZReelTheme.tungsten : ZReelTheme.hairline,
-                                            lineWidth: hovered ? 1.6 : 1.1
-                                        )
-                                )
-                                .scaleEffect(hovered ? 1.02 : 1.0)
-                                .shadow(color: hovered ? Color(hex: item.accentHex).opacity(0.35) : .clear, radius: 14, y: 6)
+                            ZStack(alignment: .topTrailing) {
+                                CachedPosterView(media: item, width: 156, height: 226, cornerRadius: 10)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(
+                                                hovered || item.id == state.selectedMedia?.id ? ZReelTheme.tungsten : ZReelTheme.hairline,
+                                                lineWidth: hovered ? 1.6 : 1.1
+                                            )
+                                    )
+                                if !item.episodes.isEmpty {
+                                    let seasons = Set(item.episodes.map(\.seasonNumber)).count
+                                    Text("\(seasons)季·\(item.episodes.count)集")
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 3)
+                                        .background(ZReelTheme.void.opacity(0.86), in: Capsule())
+                                        .overlay(Capsule().stroke(Color.cyan.opacity(0.6), lineWidth: 1))
+                                        .foregroundStyle(Color.cyan)
+                                        .padding(6)
+                                }
+                            }
+                            .scaleEffect(hovered ? 1.02 : 1.0)
+                            .shadow(color: hovered ? Color(hex: item.accentHex).opacity(0.35) : .clear, radius: 14, y: 6)
                             Text(item.title)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(ZReelTheme.textPrimary)
