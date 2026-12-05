@@ -9,8 +9,8 @@ use tracing::{debug, info};
 const DIRECT_DNS_SERVERS: &[&str] = &["223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53"];
 
 const DEFAULT_DHT_BOOTSTRAP_HOSTS: &[(&str, u16)] = &[
+    ("212.129.33.59", 6881),
     ("dht.transmissionbt.com", 6881),
-    ("dht.aelitis.com", 6881),
     ("87.98.162.88", 6881),
     ("67.215.246.10", 6881),
 ];

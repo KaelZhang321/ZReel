@@ -239,6 +239,7 @@ final class AppState {
     var pollingTask: Task<Void, Never>?
     var toastTask: Task<Void, Never>?
     var playbackLaunchTask: Task<Void, Never>?
+    var sidecarBootTask: Task<Void, Never>?
     var lastSavedProgressTime: Double = 0
 
     init() {
@@ -419,6 +420,19 @@ final class AppState {
     }
 
     func bootSidecarAndStartPolling() async {
+        if let existing = sidecarBootTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor in
+            await self.performBootSidecarAndStartPolling()
+        }
+        sidecarBootTask = task
+        await task.value
+        sidecarBootTask = nil
+    }
+
+    private func performBootSidecarAndStartPolling() async {
         do {
             let dlLimit = p2pDownloadLimitMBps > 0 ? Int(p2pDownloadLimitMBps * 1_048_576) : 0
             let ulLimit = p2pUploadLimitMBps > 0 ? Int(p2pUploadLimitMBps * 1_048_576) : 0
