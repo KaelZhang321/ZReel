@@ -1,5 +1,18 @@
 // swift-tools-version: 5.9
+import Foundation
 import PackageDescription
+
+let enableKSPlayer = ProcessInfo.processInfo.environment["ZREEL_ENABLE_KSPLAYER"] == "1"
+
+var packageDependencies: [Package.Dependency] = []
+var coreDependencies: [Target.Dependency] = []
+
+if enableKSPlayer {
+    packageDependencies.append(
+        .package(url: "https://github.com/kingslay/KSPlayer.git", from: "2.3.4")
+    )
+    coreDependencies.append(.product(name: "KSPlayer", package: "KSPlayer"))
+}
 
 let package = Package(
     name: "ZReel",
@@ -10,16 +23,14 @@ let package = Package(
         .library(name: "ZReelCore", targets: ["ZReelCore"]),
         .executable(name: "ZReel", targets: ["ZReelApp"])
     ],
-    dependencies: [
-        // Phase 1 MVP: Uncomment to attach KSPlayer & GRDB.swift
-        // .package(url: "https://github.com/kingslay/KSPlayer.git", from: "2.5.0"),
-        // .package(url: "https://github.com/groue/GRDB.swift.git", from: "6.29.0"),
-    ],
+    dependencies: packageDependencies,
     targets: [
         .target(
             name: "ZReelCore",
+            dependencies: coreDependencies,
             linkerSettings: [
-                .linkedLibrary("sqlite3")
+                .linkedLibrary("sqlite3"),
+                .linkedLibrary("z")
             ]
         ),
         .executableTarget(

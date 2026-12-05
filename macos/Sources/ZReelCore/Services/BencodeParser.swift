@@ -54,6 +54,7 @@ public struct TorrentFileEntry: Identifiable, Hashable, Sendable {
 public struct TorrentInfo: Sendable {
     public let name: String
     public let infoHashHex: String?
+    public let infoHashV2Hex: String?
     public let magnetURI: String?
     public let trackers: [String]
     public let isPrivate: Bool
@@ -122,14 +123,26 @@ public enum BencodeParser {
         }
 
         var infoHashHex: String? = nil
+        var infoHashV2Hex: String? = nil
         var magnetURI: String? = nil
+        let isV2 = (infoDict["meta version"]?.intValue == 2) || (infoDict["file tree"] != nil)
         if let range = infoRange {
             let infoBytes = Data(bytes[range])
-            let digest = Insecure.SHA1.hash(data: infoBytes)
-            let hex = digest.map { String(format: "%02x", $0) }.joined()
-            infoHashHex = hex
+            let sha1 = Insecure.SHA1.hash(data: infoBytes)
+            let hex1 = sha1.map { String(format: "%02x", $0) }.joined()
+            infoHashHex = hex1
+
+            if isV2 {
+                let sha256 = SHA256.hash(data: infoBytes)
+                infoHashV2Hex = sha256.map { String(format: "%02x", $0) }.joined()
+            }
+
             let encodedName = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-            var uri = "magnet:?xt=urn:btih:\(hex)&dn=\(encodedName)"
+            var uri = "magnet:?xt=urn:btih:\(hex1)"
+            if let hex2 = infoHashV2Hex {
+                uri += "&xt=urn:btmh:1220\(hex2)"
+            }
+            uri += "&dn=\(encodedName)"
             for tr in trackers.prefix(5) {
                 if let enc = tr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
                     uri += "&tr=\(enc)"
@@ -160,6 +173,7 @@ public enum BencodeParser {
         return TorrentInfo(
             name: name,
             infoHashHex: infoHashHex,
+            infoHashV2Hex: infoHashV2Hex,
             magnetURI: magnetURI,
             trackers: trackers,
             isPrivate: isPrivate,

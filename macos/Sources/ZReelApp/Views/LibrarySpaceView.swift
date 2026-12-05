@@ -3,14 +3,27 @@ import ZReelCore
 
 struct LibrarySpaceView: View {
     @Bindable var state: AppState
+    @State private var showingNewCollectionPopover = false
+    @State private var newCollectionName = ""
+    @State private var newCollectionIsSmart = false
+    @State private var smartMinDouban: Double = 8.0
+    @State private var smartRequire4K: Bool = false
+    @State private var smartRequireLocal: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if state.libraryViewStyle == .lightTable {
+            filterActionBar
+
+            switch state.libraryViewStyle {
+            case .lightTable:
                 if let media = state.selectedMedia {
                     heroFocusStage(media)
+                } else {
+                    emptyStateView
                 }
-            } else {
+            case .grid:
+                gridView
+            case .timeline:
                 timelineView
             }
 
@@ -18,36 +31,271 @@ struct LibrarySpaceView: View {
         }
     }
 
+    private var filterActionBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                ForEach(LibraryFilter.allCases) { filter in
+                    let active = state.libraryFilter == filter && state.selectedCollectionId == nil
+                    Button(filter == .needsReview && state.lowConfidenceCount > 0 ? "\(filter.rawValue) (\(state.lowConfidenceCount))" : filter.rawValue) {
+                        state.selectedCollectionId = nil
+                        state.libraryFilter = filter
+                        if let first = state.filteredMediaItems.first {
+                            state.selectedMediaId = first.id
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(active ? ZReelTheme.tungsten.opacity(0.18) : Color.white.opacity(0.04), in: Capsule())
+                    .overlay(Capsule().stroke(active ? ZReelTheme.tungsten.opacity(0.42) : ZReelTheme.hairline, lineWidth: 1))
+                    .foregroundStyle(active ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                }
+
+                // Custom Collections Menu
+                Menu {
+                    Button("全部影片") { state.selectedCollectionId = nil }
+                    if !state.collections.isEmpty {
+                        Divider()
+                        ForEach(state.collections) { col in
+                            let matchCount = col.isSmart
+                                ? state.mediaItems.filter { col.matches($0) }.count
+                                : col.mediaIds.count
+                            Button("\(col.isSmart ? "⚡ " : "")\(col.name) (\(matchCount))") {
+                                state.selectedCollectionId = col.id
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("+ 新建片单 / 动态智能片单...") {
+                        showingNewCollectionPopover = true
+                    }
+                } label: {
+                    let activeCol = state.collections.first { $0.id == state.selectedCollectionId }
+                    Label(activeCol?.name ?? "片单", systemImage: activeCol?.isSmart == true ? "sparkles.rectangle.stack" : "rectangle.stack")
+                        .font(.system(size: 11, weight: activeCol != nil ? .bold : .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(activeCol != nil ? ZReelTheme.tungsten.opacity(0.18) : Color.white.opacity(0.04), in: Capsule())
+                        .overlay(Capsule().stroke(activeCol != nil ? ZReelTheme.tungsten.opacity(0.42) : ZReelTheme.hairline, lineWidth: 1))
+                        .foregroundStyle(activeCol != nil ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .popover(isPresented: $showingNewCollectionPopover) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(newCollectionIsSmart ? "新建动态智能片单" : "新建自定义片单")
+                            .font(.caption.bold())
+                            .foregroundStyle(ZReelTheme.tungsten)
+                        TextField("如：豆瓣 8.5+ 4K 珍藏", text: $newCollectionName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 240)
+                        Toggle("启用动态智能规则（自动收录符合条件影片）", isOn: $newCollectionIsSmart)
+                            .toggleStyle(.switch)
+                            .font(.caption)
+                        if newCollectionIsSmart {
+                            HStack {
+                                Text("豆瓣 ≥ \(String(format: "%.1f", smartMinDouban))")
+                                    .font(.caption2.monospaced())
+                                    .frame(width: 76, alignment: .leading)
+                                Slider(value: $smartMinDouban, in: 0...9.5, step: 0.5)
+                                    .tint(ZReelTheme.tungsten)
+                            }
+                            Toggle("仅限 2160p (4K) 片源", isOn: $smartRequire4K)
+                                .font(.caption2)
+                            Toggle("仅限已存本地硬盘片源", isOn: $smartRequireLocal)
+                                .font(.caption2)
+                        }
+                        HStack {
+                            Spacer()
+                            Button("创建") {
+                                if newCollectionIsSmart {
+                                    let rule = SmartCollectionRule(
+                                        minDoubanScore: smartMinDouban > 0 ? smartMinDouban : nil,
+                                        resolution: smartRequire4K ? "2160p" : nil,
+                                        sourceType: smartRequireLocal ? .localFile : nil
+                                    )
+                                    state.createSmartCollection(name: newCollectionName, rule: rule)
+                                } else {
+                                    state.createCollection(name: newCollectionName)
+                                }
+                                newCollectionName = ""
+                                showingNewCollectionPopover = false
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(ZReelTheme.tungsten)
+                            .foregroundStyle(ZReelTheme.void)
+                        }
+                    }
+                    .padding(12)
+                    .background(ZReelTheme.surface)
+                }
+
+                if let dir = state.activeDirectorFilter {
+                    Button {
+                        state.activeDirectorFilter = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("影人：\(dir)")
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(ZReelTheme.doubanGreen.opacity(0.18), in: Capsule())
+                        .foregroundStyle(ZReelTheme.doubanGreen)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Spacer()
+
+            Button {
+                state.pickAndScanLocalDirectory()
+            } label: {
+                Label("扫描目录", systemImage: "folder.badge.plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                state.pickAndImportRatingsCSV()
+            } label: {
+                Label("导入 CSV", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Task { await state.syncIMDbOfflineDataset() }
+            } label: {
+                HStack(spacing: 5) {
+                    if state.isSyncingIMDb {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                    }
+                    Text(state.isSyncingIMDb
+                         ? "同步 IMDb (\(state.imdbSyncProgressRows / 1000)k)"
+                         : (state.imdbOfflineCount > 0 ? "IMDb 离线库 (\(state.imdbOfflineCount / 1000)k)" : "同步 IMDb 离线评分"))
+                }
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(ZReelTheme.doubanGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.doubanGreen.opacity(0.35), lineWidth: 1))
+                .foregroundStyle(ZReelTheme.doubanGreen)
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isSyncingIMDb)
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+    }
+
+    private var emptyStateView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 38))
+                .foregroundStyle(ZReelTheme.textMuted)
+            Text("当前筛选条件下暂无影片")
+                .font(.headline)
+                .foregroundStyle(ZReelTheme.textSecondary)
+            Button("查看全部藏片") { state.libraryFilter = .all }
+                .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private func heroFocusStage(_ media: MediaItem) -> some View {
-        HStack(alignment: .center, spacing: 28) {
-            // Left: Editorial Movie Typography & Tri-Rating Ticket
-            VStack(alignment: .leading, spacing: 12) {
+        HStack(alignment: .center, spacing: 26) {
+            // Poster Frame (real TMDB poster if scraped, else darkroom film-plate artwork)
+            posterCard(media, width: 170, height: 252)
+
+            // Middle: Editorial Movie Typography & Tri-Rating Ticket
+            VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 8) {
                     badge("已入库 · \(media.sources.count) 源", color: ZReelTheme.doubanGreen)
                     if let first = media.sources.first {
                         badge("\(first.resolution) \(first.dynamicRange)", color: ZReelTheme.dolbySilver, mono: true)
                         badge(first.audioCodec, color: ZReelTheme.dolbySilver, mono: true)
                     }
+                    if media.activity.watchStatus != .none {
+                        badge(media.activity.watchStatus.displayName, color: ZReelTheme.tungsten)
+                    }
+                    if media.needsManualReview {
+                        Button {
+                            state.rematchTargetMedia = media
+                        } label: {
+                            badge("待确认 \(media.matchConfidence)% · 点此纠偏", color: .orange)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
 
                 Text(media.title)
-                    .font(.system(size: 38, weight: .bold, design: .serif))
+                    .font(.system(size: 34, weight: .bold, design: .serif))
                     .foregroundStyle(ZReelTheme.textPrimary)
+                    .lineLimit(2)
 
-                Text("\(media.originalTitle) · \(media.releaseYear) · \(media.runtimeMinutes) MIN · \(media.director)")
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(ZReelTheme.textSecondary)
+                HStack(spacing: 6) {
+                    Text("\(media.originalTitle) · \(media.releaseYear) · \(media.runtimeMinutes) MIN")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                    if !media.director.isEmpty {
+                        Button("· \(media.director)") {
+                            state.activeDirectorFilter = (state.activeDirectorFilter == media.director) ? nil : media.director
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.tungsten)
+                        .help("点击筛选该导演的全部藏片")
+                    }
+                }
+
+                if !media.cast.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("主演")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(ZReelTheme.textMuted)
+                        ForEach(media.cast.prefix(4), id: \.self) { actor in
+                            let selected = state.activeDirectorFilter == actor
+                            Button(actor) {
+                                state.activeDirectorFilter = selected ? nil : actor
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(selected ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.05), in: Capsule())
+                            .foregroundStyle(selected ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                            .help("点击反查「\(actor)」参演的全部片库藏片")
+                        }
+                    }
+                }
 
                 triRatingTicket(media)
 
                 Text(media.overview)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 13))
                     .lineSpacing(4)
                     .foregroundStyle(ZReelTheme.textSecondary)
                     .lineLimit(3)
-                    .frame(maxWidth: 560, alignment: .leading)
+                    .frame(maxWidth: 500, alignment: .leading)
 
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     Button {
                         state.play(media: media)
                     } label: {
@@ -57,8 +305,8 @@ struct LibrarySpaceView: View {
                         }
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(ZReelTheme.void)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 9)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8.5)
                         .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
                     }
                     .buttonStyle(.plain)
@@ -66,13 +314,13 @@ struct LibrarySpaceView: View {
                     Button {
                         state.toggleFavorite(for: media)
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Image(systemName: media.activity.isFavorite ? "star.fill" : "star")
                             Text(media.activity.isFavorite ? "已收藏" : "收藏")
                         }
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(media.activity.isFavorite ? ZReelTheme.tungsten : ZReelTheme.textPrimary)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 8)
                         .background(media.activity.isFavorite ? ZReelTheme.tungsten.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
                         .overlay(RoundedRectangle(cornerRadius: 9).stroke(media.activity.isFavorite ? ZReelTheme.tungsten.opacity(0.5) : ZReelTheme.hairlineHi, lineWidth: 1))
@@ -80,19 +328,130 @@ struct LibrarySpaceView: View {
                     .buttonStyle(.plain)
 
                     Button {
-                        state.activeSpace = .browser
+                        state.editingNotesMedia = media
                     } label: {
-                        Text("去磁力猎手找更多源 →")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(ZReelTheme.textPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                        HStack(spacing: 4) {
+                            Image(systemName: media.activity.notes.isEmpty ? "square.and.pencil" : "text.quote")
+                            Text(media.activity.notes.isEmpty ? "写笔记" : "影评")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(media.activity.notes.isEmpty ? ZReelTheme.textPrimary : ZReelTheme.tungsten)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+
+                    Menu {
+                        if state.collections.isEmpty {
+                            Button("先新建片单...") { showingNewCollectionPopover = true }
+                        } else {
+                            ForEach(state.collections) { col in
+                                let included = col.mediaIds.contains(media.id)
+                                Button("\(included ? "✓ " : "")\(col.name)") {
+                                    state.toggleMedia(media, inCollection: col)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "rectangle.stack.badge.plus")
+                            Text("加入片单")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Menu {
+                        ForEach([WatchStatus.wanted, .watching, .watched, .none], id: \.self) { status in
+                            Button(status.displayName) {
+                                state.setWatchStatus(status, for: media)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bookmark")
+                            Text(media.activity.watchStatus == .none ? "标记状态" : media.activity.watchStatus.displayName)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Menu {
+                        Button("TMDB 刮削元数据与海报") {
+                            Task { await state.scrapeTMDB(for: media) }
+                        }
+                        Button("OMDb 同步烂番茄 & Metascore") {
+                            Task { await state.syncOMDbRatings(for: media) }
+                        }
+                        Button("豆瓣公开通道匹配 ID") {
+                            Task { await state.syncDoubanPublic(for: media) }
+                        }
+                        Divider()
+                        Button("导出 Kodi / Jellyfin .nfo 文件...") {
+                            state.exportNFO(for: media)
+                        }
+                        Button("手动纠偏 / 绑定 IMDb 与豆瓣...") {
+                            state.rematchTargetMedia = media
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if state.isScrapingTMDB {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "sparkles")
+                            }
+                            Text("评分与纠偏")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
                 .padding(.top, 4)
+
+                // TV Episodes Strip if TV series
+                if !media.episodes.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(media.episodes) { ep in
+                                Button {
+                                    state.activePlayingMedia = media
+                                    state.activeEpisodeList = media.episodes
+                                    state.playEpisode(ep)
+                                } label: {
+                                    Text(ep.codeLabel)
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 6))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(ZReelTheme.tungsten.opacity(0.35), lineWidth: 1))
+                                        .foregroundStyle(ZReelTheme.tungsten)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -104,20 +463,31 @@ struct LibrarySpaceView: View {
                         .tracking(0.8)
                         .foregroundStyle(ZReelTheme.textMuted)
                     Spacer()
-                    Text("rqbit 实时探活")
+                    Text(state.engineConnected ? "librqbit 在线" : "本地直读")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(ZReelTheme.doubanGreen)
                 }
 
-                ForEach(media.sources) { source in
-                    sourceCartridge(media: media, source: source)
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(media.sources) { source in
+                            sourceCartridge(media: media, source: source)
+                        }
+                    }
                 }
+                .frame(maxHeight: 240)
             }
-            .frame(width: 420)
+            .frame(width: 380)
         }
         .padding(.horizontal, 28)
-        .padding(.vertical, 20)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func posterCard(_ media: MediaItem, width: CGFloat, height: CGFloat) -> some View {
+        CachedPosterView(media: media, width: width, height: height, cornerRadius: 11)
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+            .shadow(color: Color(hex: media.accentHex).opacity(0.28), radius: 22, y: 10)
     }
 
     private func triRatingTicket(_ media: MediaItem) -> some View {
@@ -162,6 +532,40 @@ struct LibrarySpaceView: View {
                 Divider().frame(height: 22).overlay(ZReelTheme.hairlineHi)
             }
 
+            if let rt = media.rottenTomatoesRating {
+                HStack(spacing: 5) {
+                    Text("RT")
+                        .font(.system(size: 9.5, weight: .black))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
+                        .foregroundStyle(.white)
+                    Text("\(Int(rt.score))%")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+
+                Divider().frame(height: 22).overlay(ZReelTheme.hairlineHi)
+            }
+
+            if let meta = media.metacriticRating {
+                HStack(spacing: 5) {
+                    Text("MC")
+                        .font(.system(size: 9.5, weight: .black))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(Color.blue.opacity(0.78), in: RoundedRectangle(cornerRadius: 3))
+                        .foregroundStyle(.white)
+                    Text("\(Int(meta.score))")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+
+                Divider().frame(height: 22).overlay(ZReelTheme.hairlineHi)
+            }
+
             HStack(spacing: 4) {
                 Text("我的")
                     .font(.system(size: 10.5))
@@ -186,7 +590,9 @@ struct LibrarySpaceView: View {
 
     private func sourceCartridge(media: MediaItem, source: MediaSource) -> some View {
         let isLocal = source.sourceType == .localFile
-        let badgeColor = isLocal ? ZReelTheme.doubanGreen : ZReelTheme.tungsten
+        let localExists = isLocal ? (state.sourceAvailabilityMap[source.uri] ?? source.isAvailable) : true
+        let badgeColor = isLocal ? (localExists ? ZReelTheme.doubanGreen : Color.orange) : ZReelTheme.tungsten
+
         return Button {
             state.play(media: media, source: source)
         } label: {
@@ -206,7 +612,8 @@ struct LibrarySpaceView: View {
                         Text(source.displayName)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(ZReelTheme.textPrimary)
-                        Text(isLocal ? "● 本地极速" : "● 绿灯秒播")
+                            .lineLimit(1)
+                        Text(isLocal ? (localExists ? "● 本地就绪" : "● 磁盘离线") : "● 边下边播")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(badgeColor)
                     }
@@ -226,15 +633,53 @@ struct LibrarySpaceView: View {
                     .background(ZReelTheme.tungsten.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.tungsten.opacity(0.4), lineWidth: 1))
             }
-            .padding(12)
+            .padding(11)
             .background(ZReelTheme.cartridge.opacity(0.86), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(ZReelTheme.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
 
+    private var gridView: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 158, maximum: 184), spacing: 16)], spacing: 18) {
+                ForEach(state.filteredMediaItems) { item in
+                    Button {
+                        state.selectedMediaId = item.id
+                        state.libraryViewStyle = .lightTable
+                    } label: {
+                        VStack(alignment: .leading, spacing: 7) {
+                            CachedPosterView(media: item, width: 158, height: 228, cornerRadius: 10)
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(item.id == state.selectedMedia?.id ? ZReelTheme.tungsten : ZReelTheme.hairline, lineWidth: 1.2))
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(ZReelTheme.textPrimary)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(String(item.releaseYear))
+                                    .foregroundStyle(ZReelTheme.textMuted)
+                                if let imdb = item.imdbRating {
+                                    Text("IMDb \(String(format: "%.1f", imdb.score))")
+                                        .foregroundStyle(ZReelTheme.tungsten)
+                                }
+                                if let db = item.doubanRating {
+                                    Text("豆 \(String(format: "%.1f", db.score))")
+                                        .foregroundStyle(ZReelTheme.doubanGreen)
+                                }
+                            }
+                            .font(.system(size: 10, design: .monospaced))
+                        }
+                        .frame(width: 158, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(28)
+        }
+    }
+
     private var timelineView: some View {
-        let grouped = Dictionary(grouping: state.mediaItems, by: \.releaseYear)
+        let grouped = Dictionary(grouping: state.filteredMediaItems, by: \.releaseYear)
         let years = grouped.keys.sorted(by: >)
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -263,6 +708,7 @@ struct LibrarySpaceView: View {
                                             Text("\(item.originalTitle) · \(item.sources.count) 源")
                                                 .font(.system(size: 11, design: .monospaced))
                                                 .foregroundStyle(ZReelTheme.textSecondary)
+                                                .lineLimit(1)
                                         }
                                         Spacer()
                                     }
@@ -284,7 +730,7 @@ struct LibrarySpaceView: View {
     private var filmstripDock: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("35MM 胶片导览带 · \(state.mediaItems.count) 部藏片")
+                Text("35MM 胶片导览带 · \(state.filteredMediaItems.count) / \(state.mediaItems.count) 部藏片")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ZReelTheme.textSecondary)
                 Spacer()
@@ -308,22 +754,14 @@ struct LibrarySpaceView: View {
             VStack(spacing: 8) {
                 SprocketStrip()
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(state.mediaItems) { item in
+                    LazyHStack(spacing: 12) {
+                        ForEach(state.filteredMediaItems) { item in
                             let selected = item.id == state.selectedMedia?.id
                             Button {
                                 state.selectedMediaId = item.id
                             } label: {
                                 HStack(spacing: 10) {
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(LinearGradient(colors: [Color(hex: item.accentHex), ZReelTheme.void], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                        .frame(width: 60, height: 84)
-                                        .overlay(alignment: .bottomLeading) {
-                                            Text(item.frameCode)
-                                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                                .padding(4)
-                                                .foregroundStyle(.white.opacity(0.85))
-                                        }
+                                    CachedPosterView(media: item, width: 58, height: 84, cornerRadius: 6, showEditorialFallback: false)
 
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text("\(item.releaseYear) · \(item.sources.count) 源")

@@ -1,0 +1,697 @@
+import AppKit
+import Foundation
+import ZReelCore
+
+@MainActor
+extension AppState {
+    func bindPlayerCallbacks() {
+        playerEngine.onSnapshotChange = { [weak self] snap in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.playerSnapshot = snap
+                self.isPlaying = snap.isPlaying
+                if snap.duration > 0 {
+                    self.playbackProgressRatio = min(1.0, max(0.0, snap.currentTime / snap.duration))
+                }
+                if abs(snap.currentTime - self.lastSavedProgressTime) >= 5.0, snap.currentTime > 3 {
+                    self.persistPlaybackProgress(currentTime: snap.currentTime, duration: snap.duration)
+                }
+            }
+        }
+
+        playerEngine.onPlaybackFinished = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.autoPlayNextEpisode,
+                      let current = self.activeEpisode,
+                      let next = EpisodeOrderingService.nextEpisode(after: current, in: self.activeEpisodeList) else {
+                    return
+                }
+                self.showToast("自动连播下一集：\(next.codeLabel)")
+                self.playEpisode(next)
+            }
+        }
+    }
+
+    func startSidecarSSEStream() {
+        sseTask?.cancel()
+        sseTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.engineConnected else {
+                    try? await Task.sleep(for: .seconds(3))
+                    continue
+                }
+                do {
+                    for try await torrents in self.sidecarClient.streamEvents() {
+                        if Task.isCancelled { break }
+                        self.applyTorrentSnapshots(torrents)
+                    }
+                } catch {
+                    ZReelLogger.sidecar.debug("SSE stream reconnecting: \(error.localizedDescription, privacy: .public)")
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func applyTorrentSnapshots(_ list: [EngineTorrentResponse]) {
+        self.activeTorrents = list
+        if let hash = activeTorrentInfoHash,
+           let detail = list.first(where: { $0.infoHash.caseInsensitiveCompare(hash) == .orderedSame }) {
+            self.activeTorrentStats = detail
+            self.engineSpeedText = detail.downloadBytesPerSec > 0
+                ? "↓ \(detail.formattedDownloadSpeed)"
+                : (detail.finished ? "缓存完成" : "\(detail.peers) Peers")
+
+            // 15-second dead-torrent circuit breaker guard
+            if !detail.finished && detail.downloadBytesPerSec == 0 {
+                deadTorrentStallSeconds += 1
+                if deadTorrentStallSeconds == 15 {
+                    let msg = "当前磁力 15 秒无下载速度（Peers: \(detail.peers)），建议切换其他高健康度片源或保留后台等待做种"
+                    deadTorrentWarningMessage = msg
+                    showToast(msg)
+                }
+            } else {
+                deadTorrentStallSeconds = 0
+                deadTorrentWarningMessage = nil
+            }
+
+            let videoFiles = detail.files.filter(\.isVideo)
+            if videoFiles.count > 1 && self.activeEpisodeList.count != videoFiles.count,
+               let media = self.activePlayingMedia {
+                let eps = EpisodeOrderingService.buildEpisodes(
+                    from: detail.files,
+                    mediaId: media.id,
+                    infoHash: detail.infoHash,
+                    magnetURI: self.activePlayingSource?.uri ?? ""
+                )
+                self.activeEpisodeList = eps
+                if self.activeEpisode == nil {
+                    self.activeEpisode = eps.first { $0.fileIndex == detail.primaryFileIndex } ?? eps.first
+                }
+            }
+        } else {
+            let totalDl = list.reduce(Int64(0)) { $0 + $1.downloadBytesPerSec }
+            self.engineSpeedText = totalDl > 0
+                ? "↓ \(EngineTorrentResponse.formatSpeed(totalDl))"
+                : "librqbit 就绪"
+            deadTorrentStallSeconds = 0
+            deadTorrentWarningMessage = nil
+        }
+    }
+
+    func pollSidecarStats() async {
+        guard engineConnected else { return }
+        if let hash = activeTorrentInfoHash {
+            if let detail = try? await sidecarClient.getTorrent(idOrHash: hash) {
+                self.activeTorrentStats = detail
+                self.engineSpeedText = detail.downloadBytesPerSec > 0
+                    ? "↓ \(detail.formattedDownloadSpeed)"
+                    : (detail.finished ? "缓存完成" : "\(detail.peers) Peers")
+
+                let videoFiles = detail.files.filter(\.isVideo)
+                if videoFiles.count > 1 && self.activeEpisodeList.count != videoFiles.count,
+                   let media = self.activePlayingMedia {
+                    let eps = EpisodeOrderingService.buildEpisodes(
+                        from: detail.files,
+                        mediaId: media.id,
+                        infoHash: detail.infoHash,
+                        magnetURI: self.activePlayingSource?.uri ?? ""
+                    )
+                    self.activeEpisodeList = eps
+                    if self.activeEpisode == nil {
+                        self.activeEpisode = eps.first { $0.fileIndex == detail.primaryFileIndex } ?? eps.first
+                    }
+                }
+            }
+            return
+        }
+
+        // Idle lightweight heartbeat (only polls /health every 10s instead of full torrent list)
+        if let health = try? await sidecarClient.checkHealth() {
+            let totalSpeed = health.totalDownloadBytesPerSec ?? 0
+            self.engineSpeedText = totalSpeed > 0
+                ? "↓ \(EngineTorrentResponse.formatSpeed(totalSpeed))"
+                : "librqbit 就绪"
+        }
+    }
+
+    // MARK: - Playback & Episodes
+
+    func play(media: MediaItem, source: MediaSource? = nil) {
+        let targetSource = source ?? media.sources.first
+        activePlayingMedia = media
+        activePlayingSource = targetSource
+        activeTorrentInfoHash = nil
+        activeTorrentStats = nil
+        deadTorrentStallSeconds = 0
+        deadTorrentWarningMessage = nil
+        activeEpisodeList = media.episodes
+        activeEpisode = media.episodes.first
+        onlineSubtitles = []
+        activeSpace = .theater
+
+        guard let targetSource else {
+            showToast("该影片暂无可播放片源")
+            return
+        }
+
+        if targetSource.sourceType == .localFile {
+            let fileURL = URL(fileURLWithPath: targetSource.uri)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                showToast("本地文件不存在或外置磁盘未连接：\(fileURL.lastPathComponent)")
+                return
+            }
+            playerEngine.load(url: fileURL)
+            if media.activity.progressSeconds > 10 {
+                playerEngine.seek(to: media.activity.progressSeconds)
+            }
+            markWatchingIfNeeded(media)
+            showToast("正在硬解播放：\(media.title)")
+        } else {
+            Task { await startMagnetPlayback(media: media, source: targetSource, fileIndexOverride: nil) }
+        }
+    }
+
+    func playEpisode(_ episode: Episode) {
+        activeEpisode = episode
+        activeSpace = .theater
+
+        if episode.sourceType == .localFile {
+            let url = URL(fileURLWithPath: episode.uri)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                showToast("剧集文件离线：\(url.lastPathComponent)")
+                return
+            }
+            playerEngine.load(url: url)
+            showToast("正在播放 \(episode.codeLabel)：\(episode.title)")
+        } else if let hash = episode.infoHash {
+            let streamURL = sidecarClient.streamURL(infoHash: hash, fileIndex: episode.fileIndex)
+            var headers: [String: String] = [:]
+            if !sidecarClient.bearerToken.isEmpty {
+                headers["Authorization"] = "Bearer \(sidecarClient.bearerToken)"
+            }
+            playerEngine.load(url: streamURL, headers: headers)
+            showToast("librqbit 切换剧集：\(episode.codeLabel)")
+        }
+    }
+
+    func startMagnetPlayback(media: MediaItem, source: MediaSource, fileIndexOverride: Int?) async {
+        if !engineConnected {
+            await bootSidecarAndStartPolling()
+        }
+        guard engineConnected else {
+            showToast("Rust librqbit 引擎未启动，无法边下边播")
+            return
+        }
+
+        showToast("正在向 librqbit 提交磁力并建立 HTTP 206 流...")
+        do {
+            let resp = try await sidecarClient.submitMagnet(source.uri)
+            self.activeTorrentInfoHash = resp.infoHash
+            self.activeTorrentStats = resp
+
+            let fileIdx = fileIndexOverride ?? resp.primaryFileIndex
+            let streamURL = sidecarClient.streamURL(infoHash: resp.infoHash, fileIndex: fileIdx)
+
+            let videoFiles = resp.files.filter(\.isVideo)
+            if videoFiles.count > 1 {
+                let eps = EpisodeOrderingService.buildEpisodes(
+                    from: resp.files,
+                    mediaId: media.id,
+                    infoHash: resp.infoHash,
+                    magnetURI: source.uri
+                )
+                self.activeEpisodeList = eps
+                self.activeEpisode = eps.first { $0.fileIndex == fileIdx } ?? eps.first
+            }
+
+            var headers: [String: String] = [:]
+            if !sidecarClient.bearerToken.isEmpty {
+                headers["Authorization"] = "Bearer \(sidecarClient.bearerToken)"
+            }
+            let suggestedName = resp.files.first(where: { $0.index == fileIdx })?.name ?? resp.name
+            playerEngine.load(url: streamURL, headers: headers, suggestedFilename: suggestedName)
+            markWatchingIfNeeded(media)
+            showToast("librqbit 流通道已建立：\(resp.name)（\(resp.peers) Peers）")
+        } catch {
+            showToast("磁力起播失败：\(error.localizedDescription)")
+        }
+    }
+
+    func playMagnetURI(_ uri: String) {
+        let label = URLComponents(string: uri)?.queryItems?.first(where: { $0.name == "dn" })?.value ?? uri
+        let parsed = MediaFilenameParser.parse(label)
+        let hash = MediaFilenameParser.extractInfoHash(from: uri)
+        let mediaId = "magnet-\(hash ?? UUID().uuidString)"
+        let source = MediaSource(
+            mediaId: mediaId,
+            sourceType: .magnet,
+            displayName: "磁力边下边播 · \(parsed.resolution)",
+            uri: uri,
+            infoHash: hash,
+            resolution: parsed.resolution,
+            dynamicRange: parsed.dynamicRange,
+            videoCodec: parsed.videoCodec,
+            audioCodec: parsed.audioCodec,
+            hasZhSub: parsed.hasZhSub,
+            peersCount: 0
+        )
+        let tempMedia = MediaItem(
+            id: mediaId,
+            frameCode: "LIVE",
+            mediaType: (parsed.season != nil || parsed.episode != nil) ? .tv : .movie,
+            title: parsed.cleanTitle,
+            originalTitle: label,
+            releaseYear: parsed.releaseYear ?? 2024,
+            sources: [source]
+        )
+        play(media: tempMedia, source: source)
+    }
+
+    func openLocalVideoFile(_ url: URL) {
+        let parsed = MediaFilenameParser.parse(url.lastPathComponent)
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        let mediaId = "local-direct-\(url.path.hashValue)"
+        let source = MediaSource(
+            mediaId: mediaId,
+            sourceType: .localFile,
+            displayName: "本地直播 · \(parsed.resolution)",
+            uri: url.path,
+            fileSize: size,
+            resolution: parsed.resolution,
+            dynamicRange: parsed.dynamicRange,
+            videoCodec: parsed.videoCodec,
+            audioCodec: parsed.audioCodec,
+            hasZhSub: parsed.hasZhSub || !SubtitleParser.discoverAdjacentSubtitles(for: url).isEmpty
+        )
+        let media = MediaItem(
+            id: mediaId,
+            frameCode: "LOC",
+            title: parsed.cleanTitle,
+            originalTitle: url.lastPathComponent,
+            releaseYear: parsed.releaseYear ?? 2024,
+            sources: [source]
+        )
+        play(media: media, source: source)
+    }
+
+    func openTorrentFile(_ url: URL) {
+        Task {
+            do {
+                let data = try Data(contentsOf: url)
+                let info = try BencodeParser.parseTorrent(data: data)
+                let parsed = MediaFilenameParser.parse(info.name)
+                if !engineConnected {
+                    await bootSidecarAndStartPolling()
+                }
+                guard engineConnected else {
+                    showToast("Rust librqbit 引擎未就绪，无法解析播放种子")
+                    return
+                }
+                let resp = try await sidecarClient.submitTorrentData(data, trackers: info.trackers)
+                let mediaId = "torrent-\(resp.infoHash)"
+                let source = MediaSource(
+                    mediaId: mediaId,
+                    sourceType: .torrent,
+                    displayName: "种子流 · \(parsed.resolution)",
+                    uri: info.magnetURI ?? url.path,
+                    infoHash: resp.infoHash,
+                    fileIndex: resp.primaryFileIndex,
+                    fileSize: info.totalSize,
+                    resolution: parsed.resolution,
+                    dynamicRange: parsed.dynamicRange,
+                    videoCodec: parsed.videoCodec,
+                    audioCodec: parsed.audioCodec,
+                    hasZhSub: parsed.hasZhSub,
+                    peersCount: resp.peers
+                )
+                let eps = resp.files.filter(\.isVideo).count > 1
+                    ? EpisodeOrderingService.buildEpisodes(from: resp.files, mediaId: mediaId, infoHash: resp.infoHash, magnetURI: source.uri)
+                    : []
+                let media = MediaItem(
+                    id: mediaId,
+                    frameCode: "TOR",
+                    mediaType: eps.count > 1 ? .tv : .movie,
+                    title: parsed.cleanTitle,
+                    originalTitle: info.name,
+                    releaseYear: parsed.releaseYear ?? 2024,
+                    sources: [source],
+                    episodes: eps
+                )
+                self.activePlayingMedia = media
+                self.activePlayingSource = source
+                self.activeTorrentInfoHash = resp.infoHash
+                self.activeTorrentStats = resp
+                self.activeEpisodeList = eps
+                self.activeEpisode = eps.first
+                self.activeSpace = .theater
+
+                let streamURL = sidecarClient.streamURL(infoHash: resp.infoHash, fileIndex: resp.primaryFileIndex)
+                var headers: [String: String] = [:]
+                if !sidecarClient.bearerToken.isEmpty {
+                    headers["Authorization"] = "Bearer \(sidecarClient.bearerToken)"
+                }
+                let suggestedName = resp.files.first(where: { $0.index == resp.primaryFileIndex })?.name ?? info.name
+                playerEngine.load(url: streamURL, headers: headers, suggestedFilename: suggestedName)
+                showToast("已载入种子《\(info.name)》\(eps.count > 1 ? "（共 \(eps.count) 集）" : "")")
+            } catch {
+                showToast("种子文件播放失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func playRemoteTorrentURL(_ url: URL) {
+        Task {
+            showToast("正在下载远程 .torrent 种子...")
+            do {
+                let (data, _) = try await URLSession.shared.data(from: url)
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).torrent")
+                try data.write(to: tmp)
+                openTorrentFile(tmp)
+            } catch {
+                showToast("下载种子失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: - VLC-Level Controls
+
+    func togglePlayPause() {
+        if isPlaying {
+            playerEngine.pause()
+            persistPlaybackProgress(currentTime: playerSnapshot.currentTime, duration: playerSnapshot.duration)
+        } else {
+            playerEngine.play()
+        }
+    }
+
+    func seekToRatio(_ ratio: Double) {
+        let clamped = max(0, min(1, ratio))
+        playbackProgressRatio = clamped
+        let dur = playerSnapshot.duration > 0 ? playerSnapshot.duration : Double((activePlayingMedia?.runtimeMinutes ?? 120) * 60)
+        let targetSec = dur * clamped
+        playerEngine.seek(to: targetSec)
+        persistPlaybackProgress(currentTime: targetSec, duration: dur)
+    }
+
+    func seekRelative(_ deltaSeconds: Double) {
+        playerEngine.seek(to: max(0, playerSnapshot.currentTime + deltaSeconds))
+    }
+
+    func stepFrame(by count: Int) {
+        playerEngine.stepFrame(by: count)
+        showToast(count > 0 ? "逐帧前进 +1 帧" : "逐帧后退 -1 帧")
+    }
+
+    func cycleABLoop() {
+        showToast(playerEngine.cycleABLoop())
+    }
+
+    func toggleAlwaysOnTop() {
+        isAlwaysOnTop.toggle()
+        NSApp.keyWindow?.level = isAlwaysOnTop ? .floating : .normal
+        showToast(isAlwaysOnTop ? "已开启悬浮置顶观影窗" : "已取消窗口置顶")
+    }
+
+    func captureScreenshot() {
+        Task {
+            let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            do {
+                let saved = try await playerEngine.captureScreenshot(to: desktop)
+                showToast("原分辨率截图已保存至桌面：\(saved.lastPathComponent)")
+            } catch {
+                showToast("截图失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func openInExternalPlayer(_ player: ExternalPlayerApp) {
+        guard let url = activePlaybackURL else {
+            showToast("当前没有可传递的播放地址")
+            return
+        }
+        if ExternalPlayerApp.open(url: url, in: player) {
+            showToast("已在 \(player.rawValue) 中打开当前片流")
+        } else {
+            showToast("未检测到已安装 \(player.rawValue)（\(player.bundlePath)）")
+        }
+    }
+
+    func handleTheaterKey(_ character: String) -> Bool {
+        guard let action = keybindingPreset.matchAction(character: character) else { return false }
+        switch action {
+        case .togglePlayPause: togglePlayPause()
+        case .seekForward: seekRelative(keybindingPreset.seekStepSeconds)
+        case .seekBackward: seekRelative(-keybindingPreset.seekStepSeconds)
+        case .frameStepForward: stepFrame(by: 1)
+        case .frameStepBackward: stepFrame(by: -1)
+        case .speedUp:
+            let next = min(4.0, playbackRate + 0.25)
+            applyPlaybackRate(next)
+            showToast("倍速：\(String(format: "%.2gx", next))")
+        case .speedDown:
+            let next = max(0.25, playbackRate - 0.25)
+            applyPlaybackRate(next)
+            showToast("倍速：\(String(format: "%.2gx", next))")
+        case .cycleABLoop: cycleABLoop()
+        case .screenshot: captureScreenshot()
+        case .cycleSubtitle:
+            dualSubtitlesEnabled.toggle()
+            showToast(dualSubtitlesEnabled ? "双语字幕：开" : "双语字幕：关")
+        }
+        return true
+    }
+
+    func applyVolumePercent(_ percent: Double) {
+        volumePercent = percent
+        playerEngine.setVolumePercent(percent)
+    }
+
+    func applyAudioEQChange() {
+        playerEngine.applyAudioEQ(audioEQ)
+    }
+
+    func jumpToChapter(_ chapter: MediaChapter) {
+        playerEngine.seek(to: chapter.startTime)
+        showToast("已跳转章节：\(chapter.title)")
+    }
+
+    func applyPlaybackRate(_ rate: Double) {
+        playbackRate = rate
+        playerEngine.setRate(rate)
+    }
+
+    func applySubtitleOffset(_ seconds: Double) {
+        subtitleOffsetSeconds = seconds
+        playerEngine.setSubtitleOffset(seconds)
+    }
+
+    // MARK: - Online Subtitles (OpenSubtitles)
+
+    func searchOnlineSubtitles(customQuery: String = "") async {
+        let client = OpenSubtitlesClient(apiKey: openSubtitlesAPIKey)
+        guard client.isConfigured else {
+            showingSettings = true
+            showToast("请先在暗房设置中填写免费 OpenSubtitles API Key")
+            return
+        }
+
+        isSearchingSubtitles = true
+        defer { isSearchingSubtitles = false }
+
+        var hash: String? = nil
+        if let src = activePlayingSource, src.sourceType == .localFile {
+            hash = try? OpenSubtitlesClient.computeOpenSubtitlesHash(for: URL(fileURLWithPath: src.uri))
+        }
+        let q = customQuery.isEmpty ? (activePlayingMedia?.originalTitle ?? activePlayingMedia?.title ?? "") : customQuery
+
+        do {
+            let results = try await client.search(query: q, imdbId: activePlayingMedia?.imdbId, movieHash: hash)
+            self.onlineSubtitles = results
+            showToast(results.isEmpty ? "未匹配到在线字幕，可尝试英文片名搜索" : "找到 \(results.count) 份在线字幕")
+        } catch {
+            showToast("在线字幕搜索失败：\(error.localizedDescription)")
+        }
+    }
+
+    func applyOnlineSubtitle(_ result: OnlineSubtitleResult) async {
+        let client = OpenSubtitlesClient(apiKey: openSubtitlesAPIKey)
+        do {
+            let fileURL = try await client.downloadSubtitle(fileId: result.fileId, suggestedFileName: result.fileName)
+            try playerEngine.loadExternalSubtitle(url: fileURL)
+            showToast("已下载并加载字幕：\(result.fileName)")
+        } catch {
+            showToast("字幕下载失败：\(error.localizedDescription)")
+        }
+    }
+
+    func pickAndLoadExternalSubtitle() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "选择外挂字幕 (.srt / .ass / .vtt)"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try playerEngine.loadExternalSubtitle(url: url)
+                showToast("已加载字幕：\(url.lastPathComponent)")
+            } catch {
+                showToast("字幕加载失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func pickAndOpenLocalMedia() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "选择本地视频或 .torrent 种子文件"
+        if panel.runModal() == .OK, let url = panel.url {
+            if url.pathExtension.lowercased() == "torrent" {
+                openTorrentFile(url)
+            } else {
+                openLocalVideoFile(url)
+            }
+        }
+    }
+
+    func closeMiniStage() {
+        persistPlaybackProgress(currentTime: playerSnapshot.currentTime, duration: playerSnapshot.duration)
+        playerEngine.pause()
+        isPlaying = false
+        activePlayingMedia = nil
+        activePlayingSource = nil
+        activeTorrentInfoHash = nil
+        activeTorrentStats = nil
+        showToast("已关闭悬浮影院微窗")
+    }
+
+    // MARK: - LAN DLNA Casting
+
+    func discoverDLNADevices() async {
+        isDiscoveringDLNA = true
+        defer { isDiscoveringDLNA = false }
+        let devices = await DLNACastService.discoverDevices(timeoutSeconds: 2.2)
+        self.discoveredDLNADevices = devices
+        showToast(devices.isEmpty ? "局域网未发现支持 DLNA/UPnP 的电视或投屏设备" : "发现 \(devices.count) 台局域网 DLNA 设备")
+    }
+
+    func castActiveStream(to device: DLNADevice) async {
+        guard let lanIP = DLNACastService.localLANIPv4Address() else {
+            showToast("无法获取本机局域网 IPv4 地址")
+            return
+        }
+        if !engineConnected {
+            await bootSidecarAndStartPolling()
+        }
+        guard engineConnected else {
+            showToast("需要 Rust 流媒体引擎开启局域网只读投屏通道")
+            return
+        }
+
+        do {
+            let grant: CastGrantResponse
+            let castTitle: String
+            if let torrent = activeTorrentStats {
+                let fileIdx = activeEpisode?.fileIndex ?? torrent.primaryFileIndex
+                grant = try await sidecarClient.grantLanCast(infoHash: torrent.infoHash, fileIndex: fileIdx)
+                castTitle = activePlayingMedia?.title ?? torrent.name
+            } else if let src = activePlayingSource, src.sourceType == .localFile {
+                grant = try await sidecarClient.grantLanFileCast(filePath: src.uri)
+                castTitle = activePlayingMedia?.title ?? URL(fileURLWithPath: src.uri).deletingPathExtension().lastPathComponent
+            } else {
+                showToast("请先开始播放本地视频或磁力片流再投屏")
+                return
+            }
+
+            guard let lanURL = URL(string: "http://\(lanIP):\(grant.lanPort)\(grant.streamPath)") else {
+                showToast("投屏流地址构建失败")
+                return
+            }
+            try await DLNACastService.cast(
+                streamURL: lanURL,
+                title: castTitle,
+                to: device
+            )
+            self.activeCastingDevice = device
+            showToast("已向「\(device.friendlyName)」推送只读安全流（端口 \(grant.lanPort)）")
+        } catch {
+            showToast("DLNA 投屏失败：\(error.localizedDescription)")
+        }
+    }
+
+    func stopDLNACast() async {
+        if let dev = activeCastingDevice {
+            try? await DLNACastService.stop(on: dev)
+        }
+        try? await sidecarClient.revokeLanCast()
+        activeCastingDevice = nil
+        showToast("已停止 DLNA 投屏并关闭局域网只读端口")
+    }
+
+    // MARK: - Cache Governance & Permanent Save
+
+    func refreshCacheStats() async {
+        guard engineConnected else { return }
+        if let stats = try? await sidecarClient.fetchCacheStats() {
+            self.cacheStats = stats
+        }
+    }
+
+    func pruneCacheNow() async {
+        guard engineConnected else {
+            showToast("Rust 引擎未连接")
+            return
+        }
+        let maxBytes = Int64(cacheLimitGB * 1024 * 1024 * 1024)
+        do {
+            let report = try await sidecarClient.pruneCache(maxBytes: maxBytes)
+            await refreshCacheStats()
+            showToast("LRU 清理完成：释放 \(report.formattedFreedSize)（移除 \(report.removedFiles) 个旧缓存）")
+        } catch {
+            showToast("LRU 清理失败：\(error.localizedDescription)")
+        }
+    }
+
+    func saveActiveStreamToPermanentLibrary() async {
+        guard let torrent = activeTorrentStats, let media = activePlayingMedia else {
+            showToast("当前没有活跃的 P2P 磁力流可保存")
+            return
+        }
+        isSavingStreamToDisk = true
+        defer { isSavingStreamToDisk = false }
+
+        let fileIndex = activeEpisode?.fileIndex ?? torrent.primaryFileIndex
+        do {
+            let saved = try await sidecarClient.saveTorrentFileToLibrary(
+                idOrHash: torrent.infoHash,
+                fileIndex: fileIndex,
+                destinationDir: permanentSaveDir
+            )
+            let localSrc = MediaSource(
+                id: "saved-\(torrent.infoHash)-\(fileIndex)",
+                mediaId: media.id,
+                sourceType: .localFile,
+                displayName: "本地永久收藏 (\(saved.linkMode == "hardlink" ? "硬链接" : "已归档"))",
+                uri: saved.savedPath,
+                fileSize: saved.sizeBytes,
+                resolution: activePlayingSource?.resolution ?? "1080p",
+                dynamicRange: activePlayingSource?.dynamicRange ?? "SDR",
+                videoCodec: activePlayingSource?.videoCodec ?? "HEVC",
+                audioCodec: activePlayingSource?.audioCodec ?? "AAC",
+                hasZhSub: activePlayingSource?.hasZhSub ?? false,
+                isAvailable: true
+            )
+            var updatedMedia = media
+            updatedMedia.sources.removeAll { $0.id == localSrc.id }
+            updatedMedia.sources.insert(localSrc, at: 0)
+            try database?.upsertMediaItem(updatedMedia)
+            reloadLibrary()
+            showToast("已永久保存至本地片库：\(URL(fileURLWithPath: saved.savedPath).lastPathComponent)")
+        } catch {
+            showToast("保存失败：\(error.localizedDescription)")
+        }
+    }
+}

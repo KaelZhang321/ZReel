@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -9,6 +10,9 @@ struct ZReelApp: App {
             ContentView(state: state)
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 1120, minHeight: 700)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    state.shutdown()
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -17,6 +21,21 @@ struct ZReelApp: App {
                     state.showingOmniCommand.toggle()
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                Button("打开本地视频或 .torrent...") {
+                    state.pickAndOpenLocalMedia()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Button("扫描本地电影目录...") {
+                    state.pickAndScanLocalDirectory()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button("暗房控制台 / 设置...") {
+                    state.showingSettings.toggle()
+                }
+                .keyboardShortcut(",", modifiers: .command)
 
                 Divider()
 

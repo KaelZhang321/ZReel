@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import XCTest
+import zlib
 @testable import ZReelCore
 
 final class ZReelCoreTests: XCTestCase {
@@ -53,5 +55,656 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(searchResult.first?.title, "星际穿越")
         XCTAssertEqual(searchResult.first?.doubanRating?.score, 9.4)
         XCTAssertEqual(searchResult.first?.sources.count, 2)
+    }
+
+    func testSubtitleParserSRTVTTAndASSBilingualLookup() {
+        let srt = """
+        1
+        00:00:01,500 --> 00:00:04,000
+        恐惧是思维的杀手。
+        Fear is the mind-killer.
+
+        2
+        00:00:05,000 --> 00:00:08,500
+        <i>我必须直面恐惧。</i>
+        """
+        let srtCues = SubtitleParser.parseSRT(srt)
+        XCTAssertEqual(srtCues.count, 2)
+        XCTAssertEqual(srtCues[0].primaryText, "恐惧是思维的杀手。")
+        XCTAssertEqual(srtCues[0].secondaryText, "Fear is the mind-killer.")
+        XCTAssertEqual(srtCues[1].primaryText, "我必须直面恐惧。")
+
+        let doc = SubtitleTrackDocument(name: "dune.srt", cues: srtCues)
+        XCTAssertEqual(doc.cue(at: 2.0)?.primaryText, "恐惧是思维的杀手。")
+        XCTAssertNil(doc.cue(at: 4.5))
+        XCTAssertEqual(doc.cue(at: 4.5, offsetSeconds: 1.0)?.primaryText, "我必须直面恐惧。")
+
+        let ass = """
+        [Script Info]
+        Title: Test
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:10.00,0:00:14.50,Default,,0,0,0,,{\\an2\\fs22}第一行中文\\NSecond line English
+        """
+        let assCues = SubtitleParser.parseASS(ass)
+        XCTAssertEqual(assCues.count, 1)
+        XCTAssertEqual(assCues[0].primaryText, "第一行中文")
+        XCTAssertEqual(assCues[0].secondaryText, "Second line English")
+        XCTAssertEqual(assCues[0].startTime, 10.0, accuracy: 0.01)
+    }
+
+    func testIMDbOfflineTSVAndGzipImportSyncsLibraryRatings() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        try db.seedDemoLibraryIfEmpty()
+
+        let tsv = """
+        tconst\taverageRating\tnumVotes
+        tt15239678\t8.6\t615000
+        tt0816692\t8.8\t2300000
+        tt9999999\t7.1\t1200
+        """
+        let gzData = gzipCompress(Data(tsv.utf8))
+        let report = try IMDbOfflineRatingsService.importDatasetData(gzData, isGzipped: true, into: db)
+
+        XCTAssertEqual(report.importedRecords, 3)
+        XCTAssertGreaterThanOrEqual(report.updatedLibraryItems, 2)
+        XCTAssertEqual(try db.imdbOfflineRatingsCount(), 3)
+
+        let dune = try db.fetchMedia(id: "dune-part-two-2024")
+        XCTAssertEqual(dune?.imdbRating?.score, 8.6)
+        XCTAssertEqual(dune?.imdbRating?.voteCount, 615000)
+    }
+
+    func testTMDBConfidenceScoringDisambiguatesRemakeYears() {
+        let score2021 = TMDBClient.computeConfidence(
+            query: "Dune",
+            candidateTitle: "沙丘",
+            candidateOriginalTitle: "Dune",
+            targetYear: 2021,
+            candidateYear: 2021,
+            preferredType: .movie,
+            candidateType: .movie,
+            voteCount: 12000
+        )
+        let score1984 = TMDBClient.computeConfidence(
+            query: "Dune",
+            candidateTitle: "沙丘",
+            candidateOriginalTitle: "Dune",
+            targetYear: 2021,
+            candidateYear: 1984,
+            preferredType: .movie,
+            candidateType: .movie,
+            voteCount: 3000
+        )
+        XCTAssertGreaterThan(score2021, 90)
+        XCTAssertLessThan(score1984, score2021 - 25)
+    }
+
+    func testLocalDirectoryScannerFiltersSamplesAndDetectsSubtitles() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("zreel-scan-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let mainVideo = tmpDir.appendingPathComponent("Arrival.2016.2160p.HDR10.HEVC.mkv")
+        let subFile = tmpDir.appendingPathComponent("Arrival.2016.2160p.HDR10.HEVC.chs.srt")
+        let sampleVideo = tmpDir.appendingPathComponent("Arrival.2016.sample.mkv")
+
+        try Data(repeating: 0xAB, count: 4096).write(to: mainVideo)
+        try Data("1\n00:00:01,000 --> 00:00:03,000\n你好\n".utf8).write(to: subFile)
+        try Data(repeating: 0xCD, count: 4096).write(to: sampleVideo)
+
+        let db = try LibraryDatabase(path: ":memory:")
+        let report1 = try LocalDirectoryScanner.scan(directory: tmpDir, into: db, minFileSizeBytes: 1024)
+        XCTAssertEqual(report1.scannedFiles, 1)
+        XCTAssertEqual(report1.importedItems, 1)
+        XCTAssertEqual(report1.skippedExisting, 0)
+
+        let items = try db.fetchAllMedia()
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].title, "Arrival")
+        XCTAssertEqual(items[0].releaseYear, 2016)
+        XCTAssertTrue(items[0].sources.first?.hasZhSub ?? false)
+
+        // Second scan must deduplicate by URI
+        let report2 = try LocalDirectoryScanner.scan(directory: tmpDir, into: db, minFileSizeBytes: 1024)
+        XCTAssertEqual(report2.importedItems, 0)
+        XCTAssertEqual(report2.skippedExisting, 1)
+    }
+
+    func testSidecarClientDecodesPhase1EngineTorrentPayload() throws {
+        let json = """
+        {
+          "id": 0,
+          "info_hash": "8a7f2c91e34a8a7f2c91e34a8a7f2c91e34a0001",
+          "name": "Dune.Part.Two.2024.2160p.mkv",
+          "state": "live",
+          "stream_url": "http://127.0.0.1:19527/stream/8a7f2c91e34a8a7f2c91e34a8a7f2c91e34a0001/0?token=abc",
+          "primary_file_index": 0,
+          "peers": 42,
+          "seeders": 18,
+          "download_bytes_per_sec": 12582912,
+          "upload_bytes_per_sec": 524288,
+          "progress_bytes": 104857600,
+          "total_bytes": 1048576000,
+          "finished": false,
+          "buffered_ranges": [[0.0, 0.1], [0.98, 1.0]],
+          "files": [
+            {"index": 0, "name": "Dune.Part.Two.2024.2160p.mkv", "length": 1048576000, "is_video": true}
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(EngineTorrentResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.peers, 42)
+        XCTAssertEqual(decoded.seeders, 18)
+        XCTAssertEqual(decoded.bufferedRanges.count, 2)
+        XCTAssertEqual(decoded.formattedDownloadSpeed, "12.0 MB/s")
+        XCTAssertEqual(decoded.progressRatio, 0.1, accuracy: 0.001)
+    }
+
+    func testSidecarProcessManagerStartsAndChecksRealRustEngineWhenPresent() async throws {
+        guard let engineURL = SidecarProcessManager.locateEngineBinary() else {
+            throw XCTSkip("zreel-engine binary not built yet; skipping live sidecar integration test")
+        }
+        let tmpCache = FileManager.default.temporaryDirectory.appendingPathComponent("zreel-engine-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpCache) }
+
+        let mgr = SidecarProcessManager()
+        let client = try await mgr.start(cacheDirectory: tmpCache, customBinaryPath: engineURL.path, preferredPort: 0)
+        defer { mgr.stop() }
+
+        let health = try await client.checkHealth()
+        XCTAssertEqual(health.status, "ok")
+        XCTAssertEqual(health.engine, "zreel-engine-librqbit")
+        XCTAssertNotNil(health.librqbitVersion)
+
+        let torrents = try await client.listTorrents()
+        XCTAssertTrue(torrents.isEmpty)
+
+        let cacheStats = try await client.fetchCacheStats()
+        XCTAssertEqual(cacheStats.torrentCount, 0)
+
+        let grant = try await client.grantLanCast(infoHash: "8a7f2c91e34a8a7f2c91e34a8a7f2c91e34a0001", fileIndex: 0)
+        XCTAssertGreaterThan(grant.lanPort, 0)
+        XCTAssertTrue(grant.streamPath.contains(grant.castToken))
+        try await client.revokeLanCast()
+    }
+
+    func testDoubanBrowserCooperativeMergeAndCSVImport() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        try db.seedDemoLibraryIfEmpty()
+
+        // 1) Browser DOM cooperative sync updates existing item + inserts new item
+        let synced = [
+            DoubanBrowserSyncItem(doubanId: "35603727", title: "沙丘2", score: 8.4, voteCount: 510000, imdbId: "tt15239678", watchStatus: "watched", userRating: 5, releaseYear: 2024),
+            DoubanBrowserSyncItem(doubanId: "1292052", title: "肖申克的救赎", score: 9.7, voteCount: 3100000, imdbId: "tt0111161", watchStatus: "watched", userRating: 5, releaseYear: 1994)
+        ]
+        let summary = try DoubanSyncService.mergeSyncedItems(synced, into: db)
+        XCTAssertEqual(summary.matchedExisting, 1)
+        XCTAssertEqual(summary.createdNew, 1)
+        XCTAssertEqual(summary.updatedRatings, 2)
+
+        let dune = try db.fetchMedia(id: "dune-part-two-2024")
+        XCTAssertEqual(dune?.doubanRating?.score, 8.4)
+
+        // 2) IMDb Export CSV import
+        let imdbCSV = """
+        Const,Your Rating,Title,Year,IMDb Rating,Num Votes
+        tt0111161,10,The Shawshank Redemption,1994,9.3,2900000
+        tt0468569,9,The Dark Knight,2008,9.0,2850000
+        """
+        let csvReport = try DoubanSyncService.importRatingsCSV(imdbCSV, into: db)
+        XCTAssertEqual(csvReport.matchedExisting, 1)
+        XCTAssertEqual(csvReport.createdNew, 1)
+        XCTAssertEqual(csvReport.updatedRatings, 2)
+
+        XCTAssertEqual(DoubanSyncService.extractDoubanId(from: "https://movie.douban.com/subject/35603727/"), "35603727")
+    }
+
+    func testOMDbResponseParsingExtractsRottenTomatoesAndMetascore() throws {
+        let json = """
+        {
+          "Response": "True",
+          "imdbID": "tt15239678",
+          "imdbRating": "8.5",
+          "imdbVotes": "542,000",
+          "Metascore": "79",
+          "Ratings": [
+            {"Source": "Internet Movie Database", "Value": "8.5/10"},
+            {"Source": "Rotten Tomatoes", "Value": "92%"},
+            {"Source": "Metacritic", "Value": "79/100"}
+          ]
+        }
+        """
+        let bundle = try OMDbClient.parseResponse(Data(json.utf8), fallbackImdbId: "tt15239678")
+        XCTAssertEqual(bundle.rottenTomatoesPercent, 92.0)
+        XCTAssertEqual(bundle.metascore, 79.0)
+        XCTAssertEqual(bundle.imdbVotes, 542000)
+    }
+
+    func testEpisodeOrderingServiceSortsMultiSeasonAndResolvesNext() {
+        let files = [
+            EngineTorrentFile(index: 0, name: "Show.S01E03.1080p.mkv", length: 800_000_000, isVideo: true),
+            EngineTorrentFile(index: 1, name: "Show.S02E01.1080p.mkv", length: 850_000_000, isVideo: true),
+            EngineTorrentFile(index: 2, name: "Show.S01E01.1080p.mkv", length: 820_000_000, isVideo: true),
+            EngineTorrentFile(index: 3, name: "Show.S01E02.chs.srt", length: 50_000, isVideo: false, isSubtitle: true)
+        ]
+        let eps = EpisodeOrderingService.buildEpisodes(from: files, mediaId: "show-1", infoHash: "abc", magnetURI: "magnet:?xt=urn:btih:abc")
+        XCTAssertEqual(eps.map(\.codeLabel), ["S01E01", "S01E03", "S02E01"])
+        XCTAssertEqual(EpisodeOrderingService.nextEpisode(after: eps[0], in: eps)?.codeLabel, "S01E03")
+        XCTAssertEqual(EpisodeOrderingService.nextEpisode(after: eps[1], in: eps)?.codeLabel, "S02E01")
+        XCTAssertNil(EpisodeOrderingService.nextEpisode(after: eps[2], in: eps))
+
+        let zh = EpisodeOrderingService.extractSeasonAndEpisode(from: "三体.第08集.2160p.mkv")
+        XCTAssertEqual(zh?.season, 1)
+        XCTAssertEqual(zh?.episode, 8)
+    }
+
+    func testOpenSubtitlesHashAndSearchResponseParsing() throws {
+        let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent("zreel-os-hash-\(UUID().uuidString).mkv")
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+        try Data(repeating: 0x01, count: 131_072).write(to: tmpFile)
+
+        let hash = try OpenSubtitlesClient.computeOpenSubtitlesHash(for: tmpFile)
+        XCTAssertEqual(hash.count, 16)
+
+        let json = """
+        {
+          "data": [
+            {
+              "id": "sub-1",
+              "attributes": {
+                "language": "zh-cn",
+                "download_count": 4820,
+                "from_trusted": true,
+                "hearing_impaired": false,
+                "files": [{"file_id": 99812, "file_name": "Dune.Part.Two.2024.chs&eng.srt"}]
+              }
+            }
+          ]
+        }
+        """
+        let parsed = try OpenSubtitlesClient.parseSearchResponse(Data(json.utf8))
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].fileId, 99812)
+        XCTAssertEqual(parsed[0].language, "zh-cn")
+        XCTAssertTrue(parsed[0].isFromTrusted)
+    }
+
+    func testVLCPlayerStateABLoop10BandEQAndKeybindingPresets() {
+        var loop = ABLoopState()
+        XCTAssertFalse(loop.isActive)
+        _ = loop.cycle(at: 12.0)
+        XCTAssertEqual(loop.pointA, 12.0)
+        _ = loop.cycle(at: 25.0)
+        XCTAssertTrue(loop.isActive)
+        _ = loop.cycle(at: 30.0)
+        XCTAssertFalse(loop.isActive)
+
+        var eq = AudioEqualizerState()
+        XCTAssertEqual(eq.bands.count, 10)
+        eq.apply(.imaxBass)
+        XCTAssertEqual(eq.bands[0], 8.0)
+        eq.apply(.nightVoice)
+        XCTAssertTrue(eq.nightModeEnabled)
+
+        XCTAssertEqual(KeybindingPreset.vlc.matchAction(character: "e"), .frameStepForward)
+        XCTAssertEqual(KeybindingPreset.iina.matchAction(character: "."), .frameStepForward)
+        XCTAssertEqual(KeybindingPreset.potplayer.matchAction(character: "f"), .frameStepForward)
+    }
+
+    func testLocalScannerGroupsTVEpisodesAndPopulatesLowConfidenceInbox() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("zreel-tv-scan-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        try Data(repeating: 0xAA, count: 2048).write(to: tmpDir.appendingPathComponent("Severance.S01E02.1080p.mkv"))
+        try Data(repeating: 0xBB, count: 2048).write(to: tmpDir.appendingPathComponent("Severance.S01E01.1080p.mkv"))
+
+        let db = try LibraryDatabase(path: ":memory:")
+        let report = try LocalDirectoryScanner.scan(directory: tmpDir, into: db, minFileSizeBytes: 512)
+        XCTAssertEqual(report.scannedFiles, 2)
+
+        let items = try db.fetchAllMedia()
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].mediaType, .tv)
+        XCTAssertEqual(items[0].episodes.map(\.codeLabel), ["S01E01", "S01E02"])
+        XCTAssertTrue(items[0].needsManualReview)
+
+        let inbox = try db.fetchLowConfidenceMedia(threshold: 85)
+        XCTAssertEqual(inbox.count, 1)
+    }
+
+    func testFeedAggregatorParsesTorznabXMLAndCustomJSONWithSorting() throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+          <channel>
+            <item>
+              <title>Dune.Part.Two.2024.1080p.WEB-DL.H264.mkv</title>
+              <link>magnet:?xt=urn:btih:1111111111111111111111111111111111111111</link>
+              <torznab:attr name="seeders" value="25"/>
+              <torznab:attr name="size" value="4500000000"/>
+            </item>
+            <item>
+              <title>Dune.Part.Two.2024.2160p.UHD.BluRay.DV.HEVC.Atmos.mkv</title>
+              <enclosure url="magnet:?xt=urn:btih:2222222222222222222222222222222222222222" length="24000000000"/>
+              <torznab:attr name="seeders" value="180"/>
+            </item>
+          </channel>
+        </rss>
+        """
+        let torznab = FeedAggregatorService.parseTorznabOrRSS(data: Data(xml.utf8), pluginName: "Prowlarr")
+        XCTAssertEqual(torznab.count, 2)
+        let bySeeders = FeedAggregatorService.sortResults(torznab, by: .seeders)
+        XCTAssertEqual(bySeeders[0].seeders, 180)
+        XCTAssertEqual(bySeeders[0].parsed.resolution, "2160p")
+        XCTAssertEqual(bySeeders[0].parsed.dynamicRange, "DV")
+
+        let json = """
+        {"items":[{"title":"Interstellar.2014.2160p.IMAX.HEVC","magnet":"magnet:?xt=urn:btih:3333333333333333333333333333333333333333","size":22000000000,"seeders":95}]}
+        """
+        let custom = try FeedAggregatorService.parseCustomJSON(data: Data(json.utf8), pluginName: "CustomJSON", filterQuery: "Interstellar")
+        XCTAssertEqual(custom.count, 1)
+        XCTAssertEqual(custom[0].seeders, 95)
+    }
+
+    func testDLNADeviceXMLParsingSSDPAndSOAPEnvelope() {
+        let ssdp = "HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.50:49152/description.xml\r\nST: urn:schemas-upnp-org:service:AVTransport:1\r\n\r\n"
+        let loc = DLNACastService.parseSSDPResponseLocation(ssdp)
+        XCTAssertEqual(loc?.absoluteString, "http://192.168.1.50:49152/description.xml")
+
+        let xml = """
+        <root><device><friendlyName>Living Room OLED TV</friendlyName><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/upnp/control/AVTransport1</controlURL></service></serviceList></device></root>
+        """
+        let device = DLNACastService.parseDeviceDescriptionXML(Data(xml.utf8), locationURL: loc!)
+        XCTAssertEqual(device?.friendlyName, "Living Room OLED TV")
+        XCTAssertEqual(device?.controlURL.absoluteString, "http://192.168.1.50:49152/upnp/control/AVTransport1")
+
+        let soap = DLNACastService.buildSetAVTransportURISoapBody(streamURL: "http://192.168.1.10:50000/cast/tok/hash/0", title: "Dune & Part Two")
+        XCTAssertTrue(soap.contains("SetAVTransportURI"))
+        XCTAssertTrue(soap.contains("Dune &amp; Part Two"))
+    }
+
+    func testCloudSyncSnapshotMergePreservesLocalSourcesAndGeneratesKodiNFO() throws {
+        let dbA = try LibraryDatabase(path: ":memory:")
+        try dbA.seedDemoLibraryIfEmpty()
+        let (snapshotData, snapshot) = try CloudSyncService.exportSnapshotData(from: dbA)
+        XCTAssertEqual(snapshot.items.count, 4)
+
+        let dbB = try LibraryDatabase(path: ":memory:")
+        let report = try CloudSyncService.mergeSnapshotData(snapshotData, into: dbB)
+        XCTAssertEqual(report.mergedNewCount, 4)
+        XCTAssertEqual(try dbB.fetchAllMedia().count, 4)
+
+        // Generate Kodi/Jellyfin .nfo XML and verify required tags
+        let dune = try XCTUnwrap(try dbB.fetchMedia(id: "dune-part-two-2024"))
+        let nfo = CloudSyncService.generateNFOXML(for: dune)
+        XCTAssertTrue(nfo.contains("<movie>"))
+        XCTAssertTrue(nfo.contains("<title>沙丘2</title>"))
+        XCTAssertTrue(nfo.contains("<uniqueid type=\"imdb\" default=\"true\">tt15239678</uniqueid>"))
+        XCTAssertTrue(nfo.contains("<rating name=\"douban\" max=\"10\">"))
+    }
+
+    func testLibraryDatabaseFeedPluginCRUD() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        let plugin = FeedPluginConfig(name: "Local Prowlarr", kind: .torznab, endpointURL: "http://127.0.0.1:9696/1/api", apiKey: "abc")
+        try db.upsertFeedPlugin(plugin)
+
+        let loaded = try db.fetchFeedPlugins()
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertEqual(loaded[0].name, "Local Prowlarr")
+
+        try db.deleteFeedPlugin(id: plugin.id)
+        XCTAssertTrue(try db.fetchFeedPlugins().isEmpty)
+    }
+
+    func testCollectionsCRUDAndMembershipPersistence() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        try db.seedDemoLibraryIfEmpty()
+
+        let col = MediaCollection(id: "col-imax", name: "周末必看 IMAX", description: "4K HDR 精选", mediaIds: ["dune-part-two-2024"])
+        try db.upsertCollection(col)
+        try db.addMedia("interstellar-2014", toCollection: "col-imax")
+
+        let loaded = try db.fetchCollections()
+        let custom = try XCTUnwrap(loaded.first { $0.id == "col-imax" })
+        XCTAssertEqual(Set(custom.mediaIds), Set(["dune-part-two-2024", "interstellar-2014"]))
+
+        try db.removeMedia("dune-part-two-2024", fromCollection: "col-imax")
+        XCTAssertEqual(try db.fetchCollections().first(where: { $0.id == "col-imax" })?.mediaIds, ["interstellar-2014"])
+
+        try db.deleteCollection(id: "col-imax")
+        XCTAssertNil(try db.fetchCollections().first { $0.id == "col-imax" })
+    }
+
+    func testSmartCollectionsEvaluationAndPersistence() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        try db.seedDemoLibraryIfEmpty()
+
+        let items = try db.fetchAllMedia()
+        let collections = try db.fetchCollections()
+        let smart4K = try XCTUnwrap(collections.first { $0.id == "smart-high-score-4k" })
+        XCTAssertTrue(smart4K.isSmart)
+        let matched4K = items.filter { smart4K.matches($0) }
+        XCTAssertEqual(matched4K.count, 4)
+
+        let wantedLocalRule = SmartCollectionRule(minDoubanScore: 8.5, sourceType: .localFile, watchStatus: .wanted)
+        let customSmart = MediaCollection(
+            id: "smart-nolan-wanted",
+            name: "8.5+ 本地想看",
+            isSmart: true,
+            smartRuleJSON: wantedLocalRule.encodedJSON()
+        )
+        try db.upsertCollection(customSmart)
+        let reloaded = try XCTUnwrap(try db.fetchCollections().first { $0.id == "smart-nolan-wanted" })
+        let matchedWanted = items.filter { reloaded.matches($0) }
+        XCTAssertEqual(matchedWanted.map(\.id), ["oppenheimer-2023"])
+    }
+
+    func testCastCreditsPersistenceAndReversePersonLookup() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        try db.seedDemoLibraryIfEmpty()
+
+        let items = try db.fetchAllMedia()
+        let dune = try XCTUnwrap(items.first { $0.id == "dune-part-two-2024" })
+        XCTAssertTrue(dune.cast.contains("提莫西·查拉梅"))
+
+        // Timothée Chalamet appears in both Dune: Part Two and Interstellar
+        let chalametMovies = Set(try db.fetchMediaIds(byPersonName: "提莫西·查拉梅"))
+        XCTAssertEqual(chalametMovies, Set(["dune-part-two-2024", "interstellar-2014"]))
+
+        // Director lookup also works through the same reverse index
+        let nolanMovies = Set(try db.fetchMediaIds(byPersonName: "克里斯托弗·诺兰"))
+        XCTAssertEqual(nolanMovies, Set(["oppenheimer-2023", "interstellar-2014"]))
+    }
+
+    func testBrowserBookmarksHistoryAndAdblockDomainsCRUD() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+
+        let bm = BrowserBookmark(title: "豆瓣电影", url: "https://movie.douban.com/explore")
+        try db.upsertBookmark(bm)
+        XCTAssertEqual(try db.fetchBookmarks().count, 1)
+        try db.deleteBookmark(id: bm.id)
+        XCTAssertTrue(try db.fetchBookmarks().isEmpty)
+
+        try db.recordBrowserHistory(title: "IMDb Top", url: "https://www.imdb.com/chart/top/")
+        try db.recordBrowserHistory(title: "TMDB", url: "https://www.themoviedb.org/movie")
+        XCTAssertEqual(try db.fetchBrowserHistory().count, 2)
+        try db.clearBrowserHistory()
+        XCTAssertTrue(try db.fetchBrowserHistory().isEmpty)
+
+        try db.replaceAdblockDomains(["||ads.example.com^", "!comment", "tracker.badsite.org", "invalid"])
+        XCTAssertEqual(try db.fetchAdblockDomains(), ["ads.example.com", "tracker.badsite.org"])
+    }
+
+    func testPosterDominantAccentColorExtraction() throws {
+        let img = NSImage(size: NSSize(width: 64, height: 64))
+        img.lockFocus()
+        NSColor(srgbRed: 0.9, green: 0.45, blue: 0.15, alpha: 1.0).setFill()
+        NSBezierPath.fill(NSRect(x: 0, y: 0, width: 64, height: 64))
+        img.unlockFocus()
+
+        let hex = try XCTUnwrap(PosterDiskCache.extractDominantAccentHex(from: img))
+        XCTAssertTrue(hex.hasPrefix("#"))
+        XCTAssertEqual(hex.count, 7)
+    }
+
+    func testFFmpegRemuxBridgeNeedsRemuxDetection() {
+        XCTAssertTrue(FFmpegRemuxStreamBridge.needsRemux(url: URL(fileURLWithPath: "/Movies/Dune.2024.mkv")))
+        XCTAssertTrue(FFmpegRemuxStreamBridge.needsRemux(
+            url: URL(string: "http://127.0.0.1:19527/stream/abc/0")!,
+            suggestedFilename: "Blade.Runner.2049.2160p.DTS-HD.mkv"
+        ))
+        XCTAssertFalse(FFmpegRemuxStreamBridge.needsRemux(url: URL(fileURLWithPath: "/Movies/Trailer.mp4")))
+        XCTAssertFalse(FFmpegRemuxStreamBridge.needsRemux(url: URL(fileURLWithPath: "/Movies/Clip.mov")))
+    }
+
+    func testBencodeParserComputesBitTorrentV2SHA256InfoHash() throws {
+        let v2Sample = "d4:infod6:lengthi1000e12:meta versioni2e4:name12:V2Movie.mkv!ee"
+        let info = try BencodeParser.parseTorrent(data: Data(v2Sample.utf8))
+        XCTAssertEqual(info.infoHashHex?.count, 40)
+        XCTAssertEqual(info.infoHashV2Hex?.count, 64)
+        XCTAssertTrue(info.magnetURI?.contains("xt=urn:btmh:1220") ?? false)
+    }
+
+    func testAudioDSPProcessor10BandBiquadEQAndNightModeCompression() {
+        let dsp = AudioDSPProcessor()
+        dsp.setSampleRate(48_000)
+
+        // Generate 1024 samples of 1kHz sine wave at amplitude 0.25
+        let n = 1024
+        let baseline = (0..<n).map { Float(0.25 * sin(2.0 * Double.pi * 1000.0 * Double($0) / 48_000.0)) }
+        var boosted = baseline
+
+        // Boost 1kHz band (index 5) by +12 dB
+        var bands = Array(repeating: 0.0, count: 10)
+        bands[5] = 12.0
+        dsp.update(bandsDB: bands, volumePercent: 100, nightMode: false)
+        boosted.withUnsafeMutableBufferPointer { buf in
+            dsp.processChannel(buf.baseAddress!, count: n, channelIndex: 0)
+        }
+
+        let rmsBase = sqrt(baseline.suffix(512).reduce(0) { $0 + $1 * $1 } / 512.0)
+        let rmsBoost = sqrt(boosted.suffix(512).reduce(0) { $0 + $1 * $1 } / 512.0)
+        XCTAssertGreaterThan(rmsBoost, rmsBase * 2.0)
+
+        // Night mode soft-knee compressor tames high peak 0.95 -> < 0.85
+        var peakSample: [Float] = [0.95]
+        dsp.update(bandsDB: Array(repeating: 0.0, count: 10), volumePercent: 100, nightMode: true)
+        peakSample.withUnsafeMutableBufferPointer { buf in
+            dsp.processChannel(buf.baseAddress!, count: 1, channelIndex: 1)
+        }
+        XCTAssertLessThan(peakSample[0], 0.85)
+    }
+
+    func testLibraryDatabaseBulkQueryPerformanceEliminatesNPlusOne() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        for i in 0..<500 {
+            let id = "perf-movie-\(i)"
+            let item = MediaItem(
+                id: id,
+                frameCode: String(format: "%04d", i),
+                title: "Cinema Title \(i)",
+                originalTitle: "Original \(i)",
+                releaseYear: 1990 + (i % 35),
+                ratings: [ExternalRating(mediaId: id, source: .imdb, score: 8.1, voteCount: 10000 + i)],
+                sources: [MediaSource(mediaId: id, sourceType: .magnet, displayName: "4K", uri: "magnet:?xt=urn:btih:\(String(format: "%040d", i))")]
+            )
+            try db.upsertMediaItem(item)
+        }
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let all = try db.fetchAllMedia()
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+
+        XCTAssertEqual(all.count, 500)
+        XCTAssertEqual(all.first?.ratings.count, 1)
+        XCTAssertEqual(all.first?.sources.count, 1)
+        XCTAssertLessThan(elapsedMs, 150.0, "Bulk assembly should stay well under 150ms KPI (was \(elapsedMs)ms)")
+    }
+
+    func testMediaFilenameParserEvaluationBenchmarkAcross200Samples() {
+        // 20 distinct realistic titles (movies, remakes, TV shows, anime, Chinese titles)
+        let works: [(String, Int)] = [
+            ("Dune.Part.Two", 2024), ("Oppenheimer", 2023), ("Blade.Runner.2049", 2017), ("Interstellar", 2014),
+            ("Inception", 2010), ("The.Dark.Knight", 2008), ("Arrival", 2016), ("Parasite", 2019),
+            ("Spirited.Away", 2001), ("Everything.Everywhere.All.at.Once", 2022), ("Mad.Max.Fury.Road", 2015),
+            ("The.Matrix", 1999), ("Spider-Man.Across.the.Spider-Verse", 2023), ("Poor.Things", 2023),
+            ("Anatomy.of.a.Fall", 2023), ("Past.Lives", 2023), ("Killers.of.the.Flower.Moon", 2023),
+            ("The.Zone.of.Interest", 2023), ("Civil.War", 2024), ("Furiosa.A.Mad.Max.Saga", 2024)
+        ]
+
+        // 10 distinct realistic release profiles -> 20 × 10 = 200 genuinely unique samples
+        struct ReleaseProfile {
+            let prefix: String
+            let suffix: String
+            let expectedRes: String
+            let expectedHDR: String
+            let expectedCodec: String
+            let expectZhSub: Bool
+        }
+        let profiles: [ReleaseProfile] = [
+            .init(prefix: "[4KHub] ", suffix: "2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD.Atmos.CHS.mkv", expectedRes: "2160p", expectedHDR: "DV", expectedCodec: "HEVC", expectZhSub: true),
+            .init(prefix: "【阳光电影】", suffix: "2160p.HDR10.x265.DTS-HD.mkv", expectedRes: "2160p", expectedHDR: "HDR10", expectedCodec: "HEVC", expectZhSub: false),
+            .init(prefix: "", suffix: "2160p.HDR10+.AV1.TrueHD.mkv", expectedRes: "2160p", expectedHDR: "HDR10+", expectedCodec: "AV1", expectZhSub: false),
+            .init(prefix: "[SubHD]", suffix: "1080p.BluRay.x264.DDP5.1.中英双字.mkv", expectedRes: "1080p", expectedHDR: "SDR", expectedCodec: "H264", expectZhSub: true),
+            .init(prefix: "", suffix: "S02E05.1080p.WEB-DL.H.265.EAC3.mkv", expectedRes: "1080p", expectedHDR: "SDR", expectedCodec: "HEVC", expectZhSub: false),
+            .init(prefix: "[FRDS] ", suffix: "2160p.WEB-DL.DoVi.H265.Atmos.CHT.mp4", expectedRes: "2160p", expectedHDR: "DV", expectedCodec: "HEVC", expectZhSub: true),
+            .init(prefix: "", suffix: "1080p.REMUX.AVC.DTS-HD.MA.5.1.mkv", expectedRes: "1080p", expectedHDR: "SDR", expectedCodec: "H264", expectZhSub: false),
+            .init(prefix: "[BDRip]", suffix: "720p.BluRay.x264.AAC.中字.mp4", expectedRes: "720p", expectedHDR: "SDR", expectedCodec: "H264", expectZhSub: true),
+            .init(prefix: "", suffix: "2160p.HDR.HEVC.FLAC.mkv", expectedRes: "2160p", expectedHDR: "HDR10", expectedCodec: "HEVC", expectZhSub: false),
+            .init(prefix: "[HDRemuX] ", suffix: "1080p.WEB-DL.H.264.AC3.简体.mkv", expectedRes: "1080p", expectedHDR: "SDR", expectedCodec: "H264", expectZhSub: true),
+        ]
+
+        var distinctNames: Set<String> = []
+        var passed = 0
+        let total = works.count * profiles.count
+        XCTAssertEqual(total, 200)
+
+        let start = CFAbsoluteTimeGetCurrent()
+        for (title, year) in works {
+            for p in profiles {
+                let filename = "\(p.prefix)\(title).\(year).\(p.suffix)"
+                distinctNames.insert(filename)
+                let parsed = MediaFilenameParser.parse(filename)
+                if parsed.resolution == p.expectedRes
+                    && parsed.dynamicRange == p.expectedHDR
+                    && parsed.videoCodec == p.expectedCodec
+                    && parsed.hasZhSub == p.expectZhSub
+                    && parsed.releaseYear == year {
+                    passed += 1
+                }
+            }
+        }
+        let avgMs = ((CFAbsoluteTimeGetCurrent() - start) * 1000.0) / Double(total)
+        let accuracy = Double(passed) / Double(total)
+
+        XCTAssertEqual(distinctNames.count, 200)
+        XCTAssertGreaterThanOrEqual(accuracy, 0.96, "Expected >=96% accuracy across 200 distinct samples, got \(accuracy * 100)%")
+        XCTAssertLessThan(avgMs, 5.0)
+
+        let expanded = MediaFilenameParser.expandBareInfoHashIfNeeded("8a7f2c91e34a8a7f2c91e34a8a7f2c91e34a0001")
+        XCTAssertEqual(expanded, "magnet:?xt=urn:btih:8a7f2c91e34a8a7f2c91e34a8a7f2c91e34a0001")
+    }
+
+    private func gzipCompress(_ data: Data) -> Data {
+        var stream = z_stream()
+        deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        defer { deflateEnd(&stream) }
+        var out = Data(count: max(64, data.count + 64))
+        var outLen = 0
+        data.withUnsafeBytes { inBuf in
+            out.withUnsafeMutableBytes { outBuf in
+                stream.next_in = UnsafeMutablePointer<Bytef>(mutating: inBuf.bindMemory(to: Bytef.self).baseAddress)
+                stream.avail_in = uInt(data.count)
+                stream.next_out = outBuf.bindMemory(to: Bytef.self).baseAddress
+                stream.avail_out = uInt(outBuf.count)
+                deflate(&stream, Z_FINISH)
+                outLen = outBuf.count - Int(stream.avail_out)
+            }
+        }
+        out.count = outLen
+        return out
     }
 }

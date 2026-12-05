@@ -202,13 +202,18 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     public var releaseYear: Int
     public var runtimeMinutes: Int
     public var director: String
+    public var cast: [String]
     public var overview: String
     public var accentHex: String
+    public var posterURL: String?
+    public var backdropURL: String?
     public var tmdbId: Int?
     public var imdbId: String?
     public var doubanId: String?
+    public var matchConfidence: Int
     public var ratings: [ExternalRating]
     public var sources: [MediaSource]
+    public var episodes: [Episode]
     public var activity: UserActivity
 
     public init(
@@ -220,13 +225,18 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
         releaseYear: Int = 2024,
         runtimeMinutes: Int = 120,
         director: String = "",
+        cast: [String] = [],
         overview: String = "",
         accentHex: String = "#E8A849",
+        posterURL: String? = nil,
+        backdropURL: String? = nil,
         tmdbId: Int? = nil,
         imdbId: String? = nil,
         doubanId: String? = nil,
+        matchConfidence: Int = 100,
         ratings: [ExternalRating] = [],
         sources: [MediaSource] = [],
+        episodes: [Episode] = [],
         activity: UserActivity? = nil
     ) {
         self.id = id
@@ -237,13 +247,18 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
         self.releaseYear = releaseYear
         self.runtimeMinutes = runtimeMinutes
         self.director = director
+        self.cast = cast
         self.overview = overview
         self.accentHex = accentHex
+        self.posterURL = posterURL
+        self.backdropURL = backdropURL
         self.tmdbId = tmdbId
         self.imdbId = imdbId
         self.doubanId = doubanId
+        self.matchConfidence = matchConfidence
         self.ratings = ratings
         self.sources = sources
+        self.episodes = episodes
         self.activity = activity ?? UserActivity(mediaId: id)
     }
 
@@ -253,6 +268,18 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
 
     public var doubanRating: ExternalRating? {
         ratings.first { $0.source == .douban }
+    }
+
+    public var rottenTomatoesRating: ExternalRating? {
+        ratings.first { $0.source == .rottenTomatoes }
+    }
+
+    public var metacriticRating: ExternalRating? {
+        ratings.first { $0.source == .metacritic }
+    }
+
+    public var needsManualReview: Bool {
+        matchConfidence < 85
     }
 }
 
@@ -310,5 +337,268 @@ public struct SniffedMagnet: Identifiable, Hashable, Sendable {
         self.infoHash = infoHash
         self.parsed = parsed
         self.sourcePageURL = sourcePageURL
+    }
+}
+
+public struct IMDbOfflineRating: Equatable, Hashable, Sendable {
+    public let tconst: String
+    public let averageRating: Double
+    public let numVotes: Int
+
+    public init(tconst: String, averageRating: Double, numVotes: Int) {
+        self.tconst = tconst
+        self.averageRating = averageRating
+        self.numVotes = numVotes
+    }
+}
+
+public struct WatchedDirectory: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var path: String
+    public var label: String
+    public var lastScannedAt: String
+
+    public init(
+        id: String = UUID().uuidString,
+        path: String,
+        label: String? = nil,
+        lastScannedAt: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.id = id
+        self.path = path
+        self.label = label ?? URL(fileURLWithPath: path).lastPathComponent
+        self.lastScannedAt = lastScannedAt
+    }
+
+    public var isMounted: Bool {
+        FileManager.default.fileExists(atPath: path)
+    }
+}
+
+public struct Episode: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var mediaId: String
+    public var seasonNumber: Int
+    public var episodeNumber: Int
+    public var title: String
+    public var sourceType: SourceType
+    public var uri: String
+    public var infoHash: String?
+    public var fileIndex: Int
+    public var fileSize: Int64
+    public var progressSeconds: Double
+    public var durationSeconds: Double
+
+    public init(
+        id: String = UUID().uuidString,
+        mediaId: String,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        title: String,
+        sourceType: SourceType = .localFile,
+        uri: String,
+        infoHash: String? = nil,
+        fileIndex: Int = 0,
+        fileSize: Int64 = 0,
+        progressSeconds: Double = 0,
+        durationSeconds: Double = 0
+    ) {
+        self.id = id
+        self.mediaId = mediaId
+        self.seasonNumber = seasonNumber
+        self.episodeNumber = episodeNumber
+        self.title = title
+        self.sourceType = sourceType
+        self.uri = uri
+        self.infoHash = infoHash
+        self.fileIndex = fileIndex
+        self.fileSize = fileSize
+        self.progressSeconds = progressSeconds
+        self.durationSeconds = durationSeconds
+    }
+
+    public var codeLabel: String {
+        String(format: "S%02dE%02d", seasonNumber, episodeNumber)
+    }
+}
+
+public enum FeedPluginKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case torznab = "Torznab (Jackett/Prowlarr)"
+    case rss = "RSS 订阅"
+    case json = "自定义 JSON"
+
+    public var id: String { rawValue }
+}
+
+public struct FeedPluginConfig: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var name: String
+    public var kind: FeedPluginKind
+    public var endpointURL: String
+    public var apiKey: String
+    public var isEnabled: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        kind: FeedPluginKind,
+        endpointURL: String,
+        apiKey: String = "",
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.endpointURL = endpointURL
+        self.apiKey = apiKey
+        self.isEnabled = isEnabled
+    }
+}
+
+public struct SmartCollectionRule: Codable, Hashable, Sendable {
+    public var minDoubanScore: Double?
+    public var minImdbScore: Double?
+    public var resolution: String?
+    public var sourceType: SourceType?
+    public var watchStatus: WatchStatus?
+    public var requireFavorite: Bool?
+    public var mediaType: MediaType?
+
+    public init(
+        minDoubanScore: Double? = nil,
+        minImdbScore: Double? = nil,
+        resolution: String? = nil,
+        sourceType: SourceType? = nil,
+        watchStatus: WatchStatus? = nil,
+        requireFavorite: Bool? = nil,
+        mediaType: MediaType? = nil
+    ) {
+        self.minDoubanScore = minDoubanScore
+        self.minImdbScore = minImdbScore
+        self.resolution = resolution
+        self.sourceType = sourceType
+        self.watchStatus = watchStatus
+        self.requireFavorite = requireFavorite
+        self.mediaType = mediaType
+    }
+
+    public func matches(_ item: MediaItem) -> Bool {
+        if let minDoubanScore, (item.doubanRating?.score ?? 0) < minDoubanScore {
+            return false
+        }
+        if let minImdbScore, (item.imdbRating?.score ?? 0) < minImdbScore {
+            return false
+        }
+        if let resolution, !resolution.isEmpty {
+            let hasRes = item.sources.contains { $0.resolution.localizedCaseInsensitiveContains(resolution) }
+            if !hasRes { return false }
+        }
+        if let sourceType {
+            let hasSrc = item.sources.contains { $0.sourceType == sourceType }
+            if !hasSrc { return false }
+        }
+        if let watchStatus, item.activity.watchStatus != watchStatus {
+            return false
+        }
+        if let requireFavorite, requireFavorite && !item.activity.isFavorite {
+            return false
+        }
+        if let mediaType, item.mediaType != mediaType {
+            return false
+        }
+        return true
+    }
+
+    public func encodedJSON() -> String? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+public struct MediaCollection: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var name: String
+    public var description: String
+    public var isSmart: Bool
+    public var smartRuleJSON: String?
+    public var mediaIds: [String]
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        description: String = "",
+        isSmart: Bool = false,
+        smartRuleJSON: String? = nil,
+        mediaIds: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.isSmart = isSmart
+        self.smartRuleJSON = smartRuleJSON
+        self.mediaIds = mediaIds
+    }
+
+    public var smartRule: SmartCollectionRule? {
+        guard isSmart, let raw = smartRuleJSON, let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(SmartCollectionRule.self, from: data)
+    }
+
+    public func matches(_ item: MediaItem) -> Bool {
+        if isSmart, let rule = smartRule {
+            return rule.matches(item)
+        }
+        return mediaIds.contains(item.id)
+    }
+}
+
+public struct BrowserBookmark: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var title: String
+    public var url: String
+    public var createdAt: String
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        url: String,
+        createdAt: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.id = id
+        self.title = title
+        self.url = url
+        self.createdAt = createdAt
+    }
+}
+
+public struct BrowserHistoryEntry: Identifiable, Hashable, Codable, Sendable {
+    public var id: String
+    public var title: String
+    public var url: String
+    public var visitedAt: String
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        url: String,
+        visitedAt: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.id = id
+        self.title = title
+        self.url = url
+        self.visitedAt = visitedAt
+    }
+}
+
+public struct MediaChapter: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { "\(startTime)-\(title)" }
+    public let title: String
+    public let startTime: Double
+    public let endTime: Double
+
+    public init(title: String, startTime: Double, endTime: Double) {
+        self.title = title
+        self.startTime = startTime
+        self.endTime = endTime
     }
 }

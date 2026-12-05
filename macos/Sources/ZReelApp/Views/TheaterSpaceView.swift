@@ -1,19 +1,120 @@
+import AppKit
+import AVFoundation
+import AVKit
+import CoreImage
 import SwiftUI
 import ZReelCore
 
-private enum InspectorTab: String, CaseIterable {
-    case video = "画面"
-    case audio = "音频 EQ"
-    case subtitle = "字幕"
-    case stream = "片流"
+struct AirPlayPickerView: NSViewRepresentable {
+    func makeNSView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.isRoutePickerButtonBordered = false
+        return view
+    }
+    func updateNSView(_ nsView: AVRoutePickerView, context: Context) {}
+}
+
+@MainActor
+final class PiPControllerBox {
+    var toggleAction: (() -> Bool)?
+
+    @discardableResult
+    func toggle() -> Bool {
+        toggleAction?() ?? false
+    }
+}
+
+struct TheaterVideoSurfaceView: NSViewRepresentable {
+    let player: AVPlayer
+    let fillMode: Bool
+    var gamma: Double = 1.0
+    var deinterlace: Bool = false
+    var pipBox: PiPControllerBox? = nil
+
+    func makeNSView(context: Context) -> PlayerLayerContainerView {
+        let view = PlayerLayerContainerView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = fillMode ? .resizeAspectFill : .resizeAspect
+        view.applyCoreImageFilters(gamma: gamma, deinterlace: deinterlace)
+        view.configurePiP(with: pipBox)
+        return view
+    }
+
+    func updateNSView(_ nsView: PlayerLayerContainerView, context: Context) {
+        if nsView.playerLayer.player !== player {
+            nsView.playerLayer.player = player
+        }
+        let desired: AVLayerVideoGravity = fillMode ? .resizeAspectFill : .resizeAspect
+        if nsView.playerLayer.videoGravity != desired {
+            nsView.playerLayer.videoGravity = desired
+        }
+        nsView.applyCoreImageFilters(gamma: gamma, deinterlace: deinterlace)
+        nsView.configurePiP(with: pipBox)
+    }
+}
+
+final class PlayerLayerContainerView: NSView {
+    let playerLayer = AVPlayerLayer()
+    private var pipController: AVPictureInPictureController?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer = CALayer()
+        layerUsesCoreImageFilters = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        playerLayer.backgroundColor = NSColor.black.cgColor
+        layer?.addSublayer(playerLayer)
+        if AVPictureInPictureController.isPictureInPictureSupported() {
+            pipController = AVPictureInPictureController(playerLayer: playerLayer)
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configurePiP(with box: PiPControllerBox?) {
+        guard let box else { return }
+        box.toggleAction = { [weak self] in
+            guard let self, let pip = self.pipController else { return false }
+            if pip.isPictureInPictureActive {
+                pip.stopPictureInPicture()
+                return true
+            } else if pip.isPictureInPicturePossible {
+                pip.startPictureInPicture()
+                return true
+            }
+            return false
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playerLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func applyCoreImageFilters(gamma: Double, deinterlace: Bool) {
+        var filters: [CIFilter] = []
+        if abs(gamma - 1.0) > 0.02, let f = CIFilter(name: "CIGammaAdjust") {
+            f.setValue(gamma, forKey: "inputPower")
+            filters.append(f)
+        }
+        if deinterlace, let f = CIFilter(name: "CIMedianFilter") {
+            filters.append(f)
+        }
+        layer?.filters = filters.isEmpty ? nil : filters
+    }
 }
 
 struct TheaterSpaceView: View {
     @Bindable var state: AppState
-    @State private var activeTab: InspectorTab = .video
-    @State private var brightness: Double = 1.0
-    @State private var saturation: Double = 1.05
-    @State private var eqBands: [Double] = [0.68, 0.56, 0.44, 0.62, 0.75, 0.70, 0.58, 0.48]
+    @State private var activeTab: TheaterInspectorTab = .stream
+    @State private var showingDLNAPopover: Bool = false
+    @State private var pipBox = PiPControllerBox()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -22,23 +123,120 @@ struct TheaterSpaceView: View {
 
             if state.showingInspector {
                 Divider().overlay(ZReelTheme.hairlineHi)
-                inspectorDrawer
-                    .frame(width: 300)
+                TheaterInspectorView(state: state, activeTab: $activeTab)
+                    .frame(width: 326)
             }
         }
         .background(Color(hex: "#040507"))
+        .focusable()
+        .onKeyPress { press in
+            if press.key == .leftArrow {
+                state.seekRelative(-state.keybindingPreset.seekStepSeconds)
+                return .handled
+            } else if press.key == .rightArrow {
+                state.seekRelative(state.keybindingPreset.seekStepSeconds)
+                return .handled
+            } else if state.handleTheaterKey(press.characters) {
+                return .handled
+            }
+            return .ignored
+        }
     }
 
     private var theaterCanvas: some View {
         let media = state.activePlayingMedia ?? state.selectedMedia
         let accent = Color(hex: media?.accentHex ?? "#E8A849")
+        let snap = state.playerSnapshot
+        let vt = state.videoTransform
 
         return ZStack {
-            // KSPlayer Render Target Placeholder (Phase 1 binds directly to KSPlayerLayer)
-            LinearGradient(colors: [accent.opacity(0.32), Color(hex: "#050609")], startPoint: .topTrailing, endPoint: .bottomLeading)
-                .brightness(brightness - 1.0)
-                .saturation(saturation)
-                .ignoresSafeArea()
+            if state.activePlayingSource != nil || state.activeEpisode != nil {
+                videoRenderLayer(transform: vt)
+                    .ignoresSafeArea()
+            } else {
+                LinearGradient(colors: [accent.opacity(0.24), Color(hex: "#050609")], startPoint: .topTrailing, endPoint: .bottomLeading)
+                    .ignoresSafeArea()
+
+                VStack(spacing: 12) {
+                    Image(systemName: "film.circle")
+                        .font(.system(size: 46))
+                        .foregroundStyle(ZReelTheme.tungsten.opacity(0.75))
+                    Text("拖拽本地视频 / .torrent 种子到窗口，或从放映室/磁力猎手一键起播")
+                        .font(.system(size: 13))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                    Text("快捷键预设：\(state.keybindingPreset.rawValue)（\(state.keybindingPreset.summary)）")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.textMuted)
+                    Button {
+                        state.pickAndOpenLocalMedia()
+                    } label: {
+                        Label("打开本地视频或种子", systemImage: "folder.badge.plus")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ZReelTheme.void)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if snap.isBuffering && (state.activePlayingSource != nil || state.activeEpisode != nil) {
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.regular)
+                        .tint(ZReelTheme.tungsten)
+                    Text(state.activeTorrentStats != nil ? "librqbit 正在拉取片头分片 (Peers: \(state.activeTorrentStats?.peers ?? 0))..." : "正在缓冲媒体流...")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ZReelTheme.void.opacity(0.78), in: Capsule())
+                }
+            }
+
+            if let warn = state.deadTorrentWarningMessage {
+                VStack(spacing: 10) {
+                    Label("P2P 死种 / 无速度熔断提示", systemImage: "bolt.slash.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(ZReelTheme.tungsten)
+                    Text(warn)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                    HStack(spacing: 10) {
+                        Button("返回放映室切换片源") {
+                            state.deadTorrentWarningMessage = nil
+                            state.activeSpace = .library
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ZReelTheme.tungsten)
+                        .foregroundStyle(ZReelTheme.void)
+                        Button("继续后台等待") {
+                            state.deadTorrentWarningMessage = nil
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(16)
+                .background(ZReelTheme.void.opacity(0.9), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(ZReelTheme.tungsten.opacity(0.55), lineWidth: 1))
+            } else if let err = snap.errorMessage {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(ZReelTheme.tungsten)
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                }
+                .padding(16)
+                .background(ZReelTheme.void.opacity(0.86), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(ZReelTheme.tungsten.opacity(0.5), lineWidth: 1))
+            }
 
             VStack {
                 // Top Theater HUD
@@ -46,49 +244,101 @@ struct TheaterSpaceView: View {
                     Button {
                         state.activeSpace = .library
                     } label: {
-                        Label("返回放映室 (保持微窗)", systemImage: "chevron.left")
+                        Label("返回放映室", systemImage: "chevron.left")
                             .font(.system(size: 11.5, weight: .medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                            .background(ZReelTheme.void.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(media.map { "\($0.title) · \($0.originalTitle)" } ?? "等待载入片源")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text(state.activePlayingSource?.technicalSummary ?? "KSPlayer · VideoToolbox HDR / Dolby Vision 管线就绪")
+                        HStack(spacing: 6) {
+                            Text(media.map { "\($0.title)\($0.originalTitle.isEmpty ? "" : " · \($0.originalTitle)")" } ?? "影院剧场")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .shadow(color: .black, radius: 4)
+                            if let ep = state.activeEpisode {
+                                Text(ep.codeLabel)
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(ZReelTheme.tungsten.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
+                                    .foregroundStyle(ZReelTheme.tungsten)
+                            }
+                        }
+                        Text(state.activePlayingSource?.technicalSummary ?? state.playerEngine.engineName)
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(ZReelTheme.textSecondary)
+                            .shadow(color: .black, radius: 4)
                     }
                     .padding(.leading, 6)
 
                     Spacer()
 
                     HStack(spacing: 6) {
-                        specChip("KSPlayer · EDR")
-                        specChip("DOLBY VISION")
-                        specChip("ATMOS")
+                        specChip(snap.hdrMode)
+                        if state.videoTransform.aspectRatio != .original {
+                            specChip(state.videoTransform.aspectRatio.rawValue)
+                        }
+                        if state.activeTorrentStats != nil {
+                            Button {
+                                Task { await state.saveActiveStreamToPermanentLibrary() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if state.isSavingStreamToDisk {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "square.and.arrow.down.fill")
+                                    }
+                                    Text("保留到本地片库")
+                                }
+                                .font(.system(size: 10.5, weight: .bold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(ZReelTheme.doubanGreen.opacity(0.2), in: RoundedRectangle(cornerRadius: 6))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(ZReelTheme.doubanGreen.opacity(0.5), lineWidth: 1))
+                                .foregroundStyle(ZReelTheme.doubanGreen)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(state.isSavingStreamToDisk)
+                        }
+                        Button {
+                            state.toggleAlwaysOnTop()
+                        } label: {
+                            Image(systemName: state.isAlwaysOnTop ? "pin.fill" : "pin")
+                                .font(.system(size: 11))
+                                .frame(width: 26, height: 26)
+                                .background(state.isAlwaysOnTop ? ZReelTheme.tungsten.opacity(0.24) : ZReelTheme.void.opacity(0.72), in: RoundedRectangle(cornerRadius: 6))
+                                .foregroundStyle(state.isAlwaysOnTop ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("悬浮置顶小窗")
                     }
                 }
                 .padding(16)
+                .background(LinearGradient(colors: [.black.opacity(0.72), .clear], startPoint: .top, endPoint: .bottom))
 
                 Spacer()
 
-                // Subtitle Safe Zone
-                VStack(spacing: 3) {
-                    Text("「恐惧是思维的杀手，我必须直面恐惧。」")
-                        .font(.system(size: state.subtitleFontSize, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 6, y: 2)
-                    if state.dualSubtitlesEnabled {
-                        Text("\"Fear is the mind-killer. I must face my fear.\"")
-                            .font(.system(size: max(11, state.subtitleFontSize - 4)))
-                            .foregroundStyle(ZReelTheme.tungsten.opacity(0.95))
-                            .shadow(color: .black, radius: 5, y: 2)
+                // Live External / Dual Subtitle Overlay
+                if let primary = snap.activePrimarySubtitle, !primary.isEmpty {
+                    VStack(spacing: 4) {
+                        Text(primary)
+                            .font(.system(size: state.subtitleFontSize, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .shadow(color: .black, radius: 6, y: 2)
+                        if state.dualSubtitlesEnabled, let secondary = snap.activeSecondarySubtitle, !secondary.isEmpty {
+                            Text(secondary)
+                                .font(.system(size: max(12, state.subtitleFontSize - 4)))
+                                .foregroundStyle(ZReelTheme.tungsten.opacity(0.95))
+                                .multilineTextAlignment(.center)
+                                .shadow(color: .black, radius: 5, y: 2)
+                        }
                     }
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 12)
                 }
-                .padding(.bottom, 12)
 
                 // Floating Cockpit HUD
                 floatingCockpit
@@ -98,41 +348,88 @@ struct TheaterSpaceView: View {
         }
     }
 
+    @ViewBuilder
+    private func videoRenderLayer(transform vt: VideoTransformState) -> some View {
+        let base = TheaterVideoSurfaceView(
+            player: state.playerEngine.avPlayer,
+            fillMode: vt.aspectRatio == .fill,
+            gamma: vt.gamma,
+            deinterlace: vt.deinterlaceEnabled,
+            pipBox: pipBox
+        )
+        .brightness(vt.brightness - 1.0)
+        .contrast(vt.contrast)
+        .saturation(vt.saturation)
+        .rotationEffect(.degrees(Double(vt.rotationDegrees)))
+        .scaleEffect(x: vt.isMirrored ? -1 : 1, y: 1)
+
+        if let ratio = vt.aspectRatio.numericRatio {
+            base.aspectRatio(ratio, contentMode: .fit)
+        } else {
+            base
+        }
+    }
+
     private var floatingCockpit: some View {
-        VStack(spacing: 10) {
+        let snap = state.playerSnapshot
+        return VStack(spacing: 10) {
             HStack {
-                Text(formattedTime(ratio: state.playbackProgressRatio))
+                Text("\(formatSeconds(snap.currentTime)) / \(formatSeconds(snap.duration))")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(ZReelTheme.textSecondary)
+                if snap.abLoop.pointA != nil {
+                    Text(snap.abLoop.isActive ? "A-B 循环中" : "已设 A 点")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(ZReelTheme.tungsten.opacity(0.2), in: Capsule())
+                        .foregroundStyle(ZReelTheme.tungsten)
+                }
                 Spacer()
-                Text("rqbit 流正常 · ↓ \(state.engineSpeedText) · 68 Peers · 缓冲余量 +06:14")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(ZReelTheme.doubanGreen)
+                if let torrent = state.activeTorrentStats {
+                    Text("librqbit [\(torrent.state)] · ↓ \(torrent.formattedDownloadSpeed) · \(torrent.peers) Peers · \(Int(torrent.progressRatio * 100))%")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.doubanGreen)
+                } else if state.activePlayingSource?.sourceType == .localFile {
+                    Text("本地直读 · \(state.playerEngine.engineName)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.doubanGreen)
+                } else {
+                    Text(state.engineConnected ? "librqbit 引擎就绪 (:\(state.enginePort))" : "Engine 待启动")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                }
             }
 
-            // Swarm Pulse Scrubber (Canvas rendered piece bitfield + played progress)
+            // Swarm Pulse Scrubber with A-B Loop markers
             GeometryReader { geo in
                 Canvas { ctx, size in
                     let bgRect = CGRect(origin: .zero, size: size)
-                    ctx.fill(Path(roundedRect: bgRect, cornerRadius: 5), with: .color(.white.opacity(0.1)))
+                    ctx.fill(Path(roundedRect: bgRect, cornerRadius: 5), with: .color(.white.opacity(0.12)))
 
-                    // Head 2% + active buffered range + tail 1% (moov/cues priority)
-                    let cachedSegments: [(Double, Double)] = [
-                        (0.0, 0.14),
-                        (max(0, state.playbackProgressRatio - 0.03), min(1.0, state.playbackProgressRatio + 0.18)),
-                        (0.97, 1.0)
-                    ]
-                    for (start, end) in cachedSegments {
-                        let r = CGRect(x: size.width * start, y: 2, width: max(4, size.width * (end - start)), height: size.height - 4)
-                        ctx.fill(Path(roundedRect: r, cornerRadius: 3), with: .color(ZReelTheme.dolbySilver.opacity(0.36)))
+                    for seg in state.effectiveBufferedRanges where seg.count >= 2 {
+                        let start = max(0, min(1, seg[0]))
+                        let end = max(start, min(1, seg[1]))
+                        let r = CGRect(
+                            x: size.width * start,
+                            y: 2,
+                            width: max(3, size.width * (end - start)),
+                            height: size.height - 4
+                        )
+                        ctx.fill(Path(roundedRect: r, cornerRadius: 3), with: .color(ZReelTheme.dolbySilver.opacity(0.42)))
                     }
 
-                    // Urgent Time-Critical piece indicator
-                    let urgentX = min(size.width - 14, size.width * (state.playbackProgressRatio + 0.02))
-                    let urgentRect = CGRect(x: urgentX, y: 2, width: 14, height: size.height - 4)
-                    ctx.fill(Path(roundedRect: urgentRect, cornerRadius: 3), with: .color(ZReelTheme.doubanGreen.opacity(0.8)))
+                    // A-B Loop Highlight Span
+                    if snap.duration > 0, let a = snap.abLoop.pointA {
+                        let ax = size.width * min(1, max(0, a / snap.duration))
+                        if let b = snap.abLoop.pointB {
+                            let bx = size.width * min(1, max(0, b / snap.duration))
+                            let loopRect = CGRect(x: ax, y: 0, width: max(3, bx - ax), height: size.height)
+                            ctx.fill(Path(roundedRect: loopRect, cornerRadius: 3), with: .color(ZReelTheme.doubanGreen.opacity(0.35)))
+                        }
+                        ctx.fill(Path(CGRect(x: ax - 1, y: 0, width: 2.5, height: size.height)), with: .color(ZReelTheme.doubanGreen))
+                    }
 
-                    // Played amber bar
                     let playedRect = CGRect(x: 0, y: 0, width: size.width * state.playbackProgressRatio, height: size.height)
                     ctx.fill(Path(roundedRect: playedRect, cornerRadius: 5), with: .color(ZReelTheme.tungsten))
                 }
@@ -143,17 +440,25 @@ struct TheaterSpaceView: View {
                             let ratio = max(0, min(1, value.location.x / max(1, geo.size.width)))
                             state.playbackProgressRatio = ratio
                         }
-                        .onEnded { _ in
-                            state.showToast("rqbit 已抢占 Time-Critical 分片窗口")
+                        .onEnded { value in
+                            let ratio = max(0, min(1, value.location.x / max(1, geo.size.width)))
+                            state.seekToRatio(ratio)
                         }
                 )
             }
             .frame(height: 12)
 
-            HStack(spacing: 10) {
-                Button {
-                    state.isPlaying.toggle()
-                } label: {
+            HStack(spacing: 8) {
+                Button { state.stepFrame(by: -1) } label: {
+                    Image(systemName: "backward.frame.fill")
+                        .font(.system(size: 11))
+                        .frame(width: 26, height: 28)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("逐帧后退")
+
+                Button { state.togglePlayPause() } label: {
                     Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 13, weight: .bold))
                         .frame(width: 32, height: 32)
@@ -162,48 +467,122 @@ struct TheaterSpaceView: View {
                 }
                 .buttonStyle(.plain)
 
-                HStack(spacing: 6) {
+                Button { state.stepFrame(by: 1) } label: {
+                    Image(systemName: "forward.frame.fill")
+                        .font(.system(size: 11))
+                        .frame(width: 26, height: 28)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("逐帧前进")
+
+                HStack(spacing: 5) {
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(ZReelTheme.textSecondary)
-                    Slider(value: $state.volumePercent, in: 0...200)
-                        .frame(width: 90)
-                        .tint(state.volumePercent > 100 ? .red : ZReelTheme.tungsten)
+                    Slider(
+                        value: Binding(
+                            get: { state.volumePercent },
+                            set: { state.applyVolumePercent($0) }
+                        ),
+                        in: 0...200
+                    )
+                    .frame(width: 82)
+                    .tint(state.volumePercent > 100 ? .red : ZReelTheme.tungsten)
                     Text("\(Int(state.volumePercent))%")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(state.volumePercent > 100 ? .red : ZReelTheme.tungsten)
-                        .frame(width: 38, alignment: .leading)
+                        .frame(width: 36, alignment: .leading)
                 }
 
                 Spacer()
 
+                Button { state.cycleABLoop() } label: {
+                    Text(snap.abLoop.isActive ? "A-B ✓" : (snap.abLoop.pointA != nil ? "设 B" : "A-B"))
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(snap.abLoop.pointA != nil ? ZReelTheme.doubanGreen.opacity(0.22) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(snap.abLoop.pointA != nil ? ZReelTheme.doubanGreen : ZReelTheme.textPrimary)
+                }
+                .buttonStyle(.plain)
+                .help("A-B 区间循环")
+
+                Button { state.captureScreenshot() } label: {
+                    Image(systemName: "camera")
+                        .font(.system(size: 11.5))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("原分辨率截图至桌面")
+
                 Button {
                     let rates = [1.0, 1.25, 1.5, 2.0, 0.75]
-                    if let idx = rates.firstIndex(of: state.playbackRate) {
-                        state.playbackRate = rates[(idx + 1) % rates.count]
-                    } else {
-                        state.playbackRate = 1.0
-                    }
-                    state.showToast("倍速：\(String(format: "%.2gx", state.playbackRate))（保持原音调）")
+                    let next = rates.firstIndex(of: state.playbackRate).map { rates[($0 + 1) % rates.count] } ?? 1.0
+                    state.applyPlaybackRate(next)
+                    state.showToast("倍速：\(String(format: "%.2gx", next))（原音调保持）")
                 } label: {
                     Text("\(String(format: "%.2gx", state.playbackRate))")
                         .font(.system(size: 11, design: .monospaced))
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
 
                 Button {
-                    state.dualSubtitlesEnabled.toggle()
+                    showingDLNAPopover.toggle()
+                    if showingDLNAPopover && state.discoveredDLNADevices.isEmpty {
+                        Task { await state.discoverDLNADevices() }
+                    }
                 } label: {
-                    Text(state.dualSubtitlesEnabled ? "中英双语" : "单语字幕")
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                    Image(systemName: state.activeCastingDevice != nil ? "tv.badge.wifi.fill" : "tv.badge.wifi")
+                        .font(.system(size: 11.5))
+                        .frame(width: 28, height: 28)
+                        .background(state.activeCastingDevice != nil ? ZReelTheme.doubanGreen.opacity(0.22) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(state.activeCastingDevice != nil ? ZReelTheme.doubanGreen : ZReelTheme.textPrimary)
                 }
                 .buttonStyle(.plain)
+                .help("局域网 DLNA / UPnP 电视投屏")
+                .popover(isPresented: $showingDLNAPopover) {
+                    dlnaPopoverContent
+                }
+
+                AirPlayPickerView()
+                    .frame(width: 26, height: 26)
+                    .help("AirPlay 隔空播放")
+
+                if AVPictureInPictureController.isPictureInPictureSupported() {
+                    Button {
+                        if !pipBox.toggle() {
+                            state.showToast("当前视频流准备就绪后即可开启系统画中画")
+                        }
+                    } label: {
+                        Image(systemName: "pip.enter")
+                            .font(.system(size: 11.5))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                    .help("macOS 系统原生画中画 (PiP)")
+                }
+
+                Menu {
+                    ForEach(ExternalPlayerApp.allCases) { app in
+                        Button("在 \(app.rawValue) 中打开\(app.isInstalled ? "" : " (未安装)")") {
+                            state.openInExternalPlayer(app)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.system(size: 11.5))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("外部播放器兜底 (IINA / VLC / Infuse)")
 
                 Button {
                     state.showingInspector.toggle()
@@ -222,78 +601,74 @@ struct TheaterSpaceView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
     }
 
-    private var inspectorDrawer: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(InspectorTab.allCases, id: \.self) { tab in
-                    Button(tab.rawValue) {
-                        activeTab = tab
+    private var dlnaPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("局域网 DLNA 投屏", systemImage: "tv.badge.wifi")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(ZReelTheme.tungsten)
+                Spacer()
+                Button(state.isDiscoveringDLNA ? "扫描中..." : "刷新") {
+                    Task { await state.discoverDLNADevices() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(state.isDiscoveringDLNA)
+            }
+
+            if let casting = state.activeCastingDevice {
+                HStack {
+                    Text("正在投屏：\(casting.friendlyName)")
+                        .font(.caption.bold())
+                        .foregroundStyle(ZReelTheme.doubanGreen)
+                    Spacer()
+                    Button("停止投屏") {
+                        Task { await state.stopDLNACast() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(8)
+                .background(ZReelTheme.doubanGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+            }
+
+            if state.discoveredDLNADevices.isEmpty {
+                Text(state.isDiscoveringDLNA ? "正在通过 SSDP 发现局域网电视..." : "未发现局域网 DLNA 设备，请确保电视与 Mac 在同一 Wi-Fi 下。")
+                    .font(.caption)
+                    .foregroundStyle(ZReelTheme.textSecondary)
+            } else {
+                ForEach(state.discoveredDLNADevices) { dev in
+                    Button {
+                        Task { await state.castActiveStream(to: dev) }
+                    } label: {
+                        HStack {
+                            Image(systemName: "tv")
+                                .foregroundStyle(ZReelTheme.tungsten)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(dev.friendlyName)
+                                    .font(.system(size: 12, weight: .medium))
+                                Text(dev.locationURL.host ?? "")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(ZReelTheme.textMuted)
+                            }
+                            Spacer()
+                            Text("推送")
+                                .font(.caption.bold())
+                                .foregroundStyle(ZReelTheme.tungsten)
+                        }
+                        .padding(8)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(activeTab == tab ? ZReelTheme.tungsten.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                    .foregroundStyle(activeTab == tab ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
                 }
             }
-            .padding(8)
-            .overlay(alignment: .bottom) { Rectangle().fill(ZReelTheme.hairline).frame(height: 1) }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch activeTab {
-                    case .video:
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("画面亮度 (\(Int(brightness * 100))%)").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
-                            Slider(value: $brightness, in: 0.7...1.3).tint(ZReelTheme.tungsten)
-                            Text("色彩饱和度 (\(Int(saturation * 100))%)").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
-                            Slider(value: $saturation, in: 0.5...1.6).tint(ZReelTheme.tungsten)
-                        }
-                    case .audio:
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("8 段快速音频均衡器").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
-                            HStack(alignment: .bottom, spacing: 8) {
-                                ForEach(Array(eqBands.enumerated()), id: \.offset) { _, val in
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .fill(LinearGradient(colors: [ZReelTheme.tungsten, ZReelTheme.tungsten.opacity(0.35)], startPoint: .top, endPoint: .bottom))
-                                        .frame(height: 76 * val)
-                                }
-                            }
-                            .frame(height: 82, alignment: .bottom)
-                            .padding(10)
-                            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-
-                            HStack(spacing: 8) {
-                                Button("IMAX 低音") { eqBands = [0.85, 0.72, 0.50, 0.55, 0.62, 0.60, 0.55, 0.48] }
-                                Button("夜间人声") { eqBands = [0.35, 0.42, 0.60, 0.86, 0.90, 0.78, 0.52, 0.40] }
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    case .subtitle:
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("字幕字号 (\(Int(state.subtitleFontSize)) pt)").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
-                            Slider(value: $state.subtitleFontSize, in: 13...24).tint(ZReelTheme.tungsten)
-                            Toggle("开启中英双语字幕", isOn: $state.dualSubtitlesEnabled)
-                                .toggleStyle(.switch)
-                        }
-                    case .stream:
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Rust zreel-engine 流状态")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(ZReelTheme.doubanGreen)
-                            Text("端口：127.0.0.1:19527\n协议：HTTP 206 Partial Content\n解码：Apple VideoToolbox HEVC 10-bit")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(ZReelTheme.textSecondary)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(ZReelTheme.doubanGreen.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-                .padding(14)
-            }
+            Text("安全机制：仅在投屏时临时开放单条只读签名流路径，停止后立即关闭端口。")
+                .font(.caption2)
+                .foregroundStyle(ZReelTheme.textMuted)
         }
+        .padding(14)
+        .frame(width: 300)
         .background(ZReelTheme.surface)
     }
 
@@ -302,14 +677,14 @@ struct TheaterSpaceView: View {
             .font(.system(size: 10, weight: .semibold, design: .monospaced))
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(ZReelTheme.dolbySilver.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(ZReelTheme.dolbySilver.opacity(0.28), lineWidth: 1))
+            .background(ZReelTheme.dolbySilver.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(ZReelTheme.dolbySilver.opacity(0.32), lineWidth: 1))
             .foregroundStyle(ZReelTheme.dolbySilver)
     }
 
-    private func formattedTime(ratio: Double) -> String {
-        let total = 166 * 60
-        let cur = Int(Double(total) * ratio)
-        return String(format: "%02d:%02d:%02d / 02:46:00", cur / 3600, (cur % 3600) / 60, cur % 60)
+    private func formatSeconds(_ sec: Double) -> String {
+        guard sec.isFinite && sec >= 0 else { return "00:00:00" }
+        let total = Int(sec)
+        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
     }
 }

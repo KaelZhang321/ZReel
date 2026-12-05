@@ -13,6 +13,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Rust stable toolchain (Edition 2024 compatible)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Lint, Test & Build zreel-engine (Rust)
+        working-directory: engine
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --release
+
       - name: Test ZReelCore (Swift)
         working-directory: macos
         run: swift test
@@ -20,9 +32,3 @@ jobs:
       - name: Build ZReelApp (Swift)
         working-directory: macos
         run: swift build
-
-      - name: Test & Build zreel-engine (Rust)
-        working-directory: engine
-        run: |
-          cargo test
-          cargo build --release

@@ -1,0 +1,494 @@
+import AppKit
+import Foundation
+import ZReelCore
+
+@MainActor
+extension AppState {
+    // MARK: - User Activity & Progress
+
+    func toggleFavorite(for item: MediaItem) {
+        guard let idx = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
+        mediaItems[idx].activity.isFavorite.toggle()
+        persistActivityLogged(mediaItems[idx].activity)
+        showToast(mediaItems[idx].activity.isFavorite ? "已收藏《\(item.title)》" : "已取消收藏")
+    }
+
+    func setRating(_ rating: Int, for item: MediaItem) {
+        guard let idx = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
+        mediaItems[idx].activity.userRating = rating
+        persistActivityLogged(mediaItems[idx].activity)
+        showToast("已为《\(item.title)》评为 \(rating) 星")
+    }
+
+    func setWatchStatus(_ status: WatchStatus, for item: MediaItem) {
+        guard let idx = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
+        mediaItems[idx].activity.watchStatus = status
+        persistActivityLogged(mediaItems[idx].activity)
+        showToast("《\(item.title)》已标记为：\(status.displayName)")
+    }
+
+    func saveNotes(_ notes: String, for item: MediaItem) {
+        guard let idx = mediaItems.firstIndex(where: { $0.id == item.id }) else { return }
+        mediaItems[idx].activity.notes = notes
+        persistActivityLogged(mediaItems[idx].activity)
+        editingNotesMedia = nil
+        showToast("已保存《\(item.title)》个人影评笔记")
+    }
+
+    func createCollection(name: String, description: String = "") {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let database else { return }
+        let col = MediaCollection(name: trimmed, description: description)
+        do {
+            try database.upsertCollection(col)
+            reloadLibrary()
+            showToast("已创建自定义片单：\(trimmed)")
+        } catch {
+            showToast("创建片单失败：\(error.localizedDescription)")
+        }
+    }
+
+    func createSmartCollection(name: String, description: String = "", rule: SmartCollectionRule) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let database else { return }
+        let col = MediaCollection(
+            name: trimmed,
+            description: description,
+            isSmart: true,
+            smartRuleJSON: rule.encodedJSON()
+        )
+        do {
+            try database.upsertCollection(col)
+            reloadLibrary()
+            selectedCollectionId = col.id
+            showToast("已创建动态智能片单：\(trimmed)")
+        } catch {
+            showToast("创建智能片单失败：\(error.localizedDescription)")
+        }
+    }
+
+    func toggleMedia(_ media: MediaItem, inCollection collection: MediaCollection) {
+        guard let database else { return }
+        do {
+            if collection.mediaIds.contains(media.id) {
+                try database.removeMedia(media.id, fromCollection: collection.id)
+                showToast("已从「\(collection.name)」移除《\(media.title)》")
+            } else {
+                try database.addMedia(media.id, toCollection: collection.id)
+                showToast("已加入片单「\(collection.name)」：《\(media.title)》")
+            }
+            reloadLibrary()
+        } catch {
+            showToast("更新片单失败：\(error.localizedDescription)")
+        }
+    }
+
+    func deleteCollection(_ collection: MediaCollection) {
+        guard let database else { return }
+        do {
+            try database.deleteCollection(id: collection.id)
+            if selectedCollectionId == collection.id { selectedCollectionId = nil }
+            reloadLibrary()
+            showToast("已删除片单：\(collection.name)")
+        } catch {
+            showToast("删除片单失败：\(error.localizedDescription)")
+        }
+    }
+
+    func searchOmniTMDB() async {
+        let q = omniQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2, !tmdbAPIKey.isEmpty else {
+            omniTMDBResults = []
+            return
+        }
+        let client = TMDBClient(apiKey: tmdbAPIKey)
+        if let results = try? await client.searchMulti(query: q) {
+            omniTMDBResults = Array(results.prefix(4))
+        }
+    }
+
+    func markWatchingIfNeeded(_ media: MediaItem) {
+        guard let idx = mediaItems.firstIndex(where: { $0.id == media.id }) else { return }
+        if mediaItems[idx].activity.watchStatus == .none || mediaItems[idx].activity.watchStatus == .wanted {
+            mediaItems[idx].activity.watchStatus = .watching
+            persistActivityLogged(mediaItems[idx].activity)
+        }
+    }
+
+    func persistPlaybackProgress(currentTime: Double, duration: Double) {
+        guard let playing = activePlayingMedia,
+              let idx = mediaItems.firstIndex(where: { $0.id == playing.id }) else { return }
+        lastSavedProgressTime = currentTime
+        mediaItems[idx].activity.progressSeconds = currentTime
+        if duration > 0 {
+            mediaItems[idx].activity.durationSeconds = duration
+            if currentTime / duration >= 0.92 {
+                mediaItems[idx].activity.watchStatus = .watched
+            }
+        }
+        persistActivityLogged(mediaItems[idx].activity)
+    }
+
+    private func persistActivityLogged(_ activity: UserActivity) {
+        do {
+            try database?.updateActivity(activity)
+        } catch {
+            ZReelLogger.database.error("updateActivity failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: - Local Directory Scanner
+
+    func pickAndScanLocalDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = "选择本地电影或剧集文件夹"
+        if panel.runModal() == .OK, let dirURL = panel.url {
+            scanLocalDirectory(dirURL)
+        }
+    }
+
+    func pickPermanentSaveDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = "选择「流式预览转永久保存」目标目录"
+        if panel.runModal() == .OK, let dirURL = panel.url {
+            permanentSaveDir = dirURL.path
+            showToast("永久保存目录已更新：\(dirURL.path)")
+        }
+    }
+
+    func scanLocalDirectory(_ dirURL: URL) {
+        guard let database else { return }
+        do {
+            let report = try LocalDirectoryScanner.scan(directory: dirURL, into: database)
+            reloadLibrary()
+            if let firstNew = report.newlyImportedMediaIds.first {
+                selectedMediaId = firstNew
+            }
+            showToast("扫描完成：发现 \(report.scannedFiles) 部视频，新增入库 \(report.importedItems) 部")
+
+            if !tmdbAPIKey.isEmpty && !report.newlyImportedMediaIds.isEmpty {
+                Task {
+                    for id in report.newlyImportedMediaIds {
+                        if let item = mediaItems.first(where: { $0.id == id }) {
+                            await scrapeTMDB(for: item, silent: true)
+                        }
+                    }
+                    showToast("TMDB 元数据与离线 IMDb 评分已自动补全")
+                }
+            }
+        } catch {
+            showToast("目录扫描失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - TMDB / IMDb Offline / OMDb / Douban Sync & Rematch
+
+    func scrapeTMDB(for item: MediaItem, silent: Bool = false) async {
+        guard let database else { return }
+        let client = TMDBClient(apiKey: tmdbAPIKey)
+        guard client.isConfigured else {
+            if !silent {
+                showingSettings = true
+                showToast("请先在设置中填写免费的 TMDB API Key")
+            }
+            return
+        }
+
+        isScrapingTMDB = true
+        defer { isScrapingTMDB = false }
+
+        do {
+            let parsed = ParsedMediaFilename(
+                cleanTitle: item.title,
+                releaseYear: item.releaseYear,
+                season: item.mediaType == .tv ? 1 : nil
+            )
+            guard let meta = try await client.scrapeMetadata(for: parsed) else {
+                if !silent { showToast("TMDB 未找到《\(item.title)》匹配结果，可进入待确认收件箱手动绑定") }
+                return
+            }
+
+            var updated = item
+            updated.title = meta.title
+            updated.originalTitle = meta.originalTitle
+            updated.releaseYear = meta.releaseYear
+            updated.runtimeMinutes = meta.runtimeMinutes
+            if !meta.director.isEmpty { updated.director = meta.director }
+            if !meta.cast.isEmpty { updated.cast = meta.cast }
+            if !meta.overview.isEmpty { updated.overview = meta.overview }
+            updated.posterURL = meta.posterURL
+            updated.backdropURL = meta.backdropURL
+            if let poster = meta.posterURL,
+               let extractedAccent = await PosterDiskCache.shared.dominantAccentHex(for: poster) {
+                updated.accentHex = extractedAccent
+            }
+            updated.tmdbId = meta.tmdbId
+            updated.imdbId = meta.imdbId ?? item.imdbId
+            updated.matchConfidence = meta.confidenceScore
+
+            var ratings = updated.ratings
+            if meta.tmdbScore > 0 {
+                ratings.removeAll { $0.source == .tmdb }
+                ratings.append(ExternalRating(mediaId: updated.id, source: .tmdb, score: meta.tmdbScore, voteCount: meta.tmdbVotes))
+            }
+            if let imdbId = updated.imdbId, let offline = try? database.lookupImdbOfflineRating(imdbId: imdbId) {
+                ratings.removeAll { $0.source == .imdb }
+                ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: offline.averageRating, voteCount: offline.numVotes))
+            }
+            updated.ratings = ratings
+
+            try database.upsertMediaItem(updated)
+            reloadLibrary()
+            if !silent {
+                showToast("TMDB 刮削成功：《\(updated.title)》（置信度 \(meta.confidenceScore)%）")
+            }
+        } catch {
+            if !silent { showToast("TMDB 刮削失败：\(error.localizedDescription)") }
+        }
+    }
+
+    func syncIMDbOfflineDataset() async {
+        guard let database, !isSyncingIMDb else { return }
+        isSyncingIMDb = true
+        imdbSyncProgressRows = 0
+        showToast("正在拉取 IMDb 官方公开数据集 title.ratings.tsv.gz...")
+
+        do {
+            let report = try await IMDbOfflineRatingsService.downloadAndSync(into: database) { [weak self] rows in
+                Task { @MainActor [weak self] in
+                    self?.imdbSyncProgressRows = rows
+                }
+            }
+            self.imdbOfflineCount = (try? database.imdbOfflineRatingsCount()) ?? report.importedRecords
+            reloadLibrary()
+            showToast("IMDb 离线库同步完成：索引 \(report.importedRecords) 条，刷新片库 \(report.updatedLibraryItems) 部")
+        } catch {
+            showToast("IMDb 离线评分同步失败：\(error.localizedDescription)")
+        }
+        isSyncingIMDb = false
+    }
+
+    func handleDoubanBrowserPayload(_ jsonString: String) {
+        guard let database, let data = jsonString.data(using: .utf8) else { return }
+        do {
+            let items = try JSONDecoder().decode([DoubanBrowserSyncItem].self, from: data)
+            guard !items.isEmpty else {
+                showToast("当前豆瓣页面未检测到可同步的条目或片单，请打开具体影片页或「我看过/我想看」页")
+                return
+            }
+            let summary = try DoubanSyncService.mergeSyncedItems(items, into: database)
+            reloadLibrary()
+            showToast("豆瓣协同同步完成：匹配 \(summary.matchedExisting) 部，新增 \(summary.createdNew) 部，更新评分 \(summary.updatedRatings) 条")
+        } catch {
+            showToast("解析豆瓣页面数据失败：\(error.localizedDescription)")
+        }
+    }
+
+    func syncDoubanPublic(for item: MediaItem) async {
+        guard let database else { return }
+        do {
+            guard let found = try await DoubanSyncService.shared.lookupPublicSummary(query: item.imdbId ?? item.title) else {
+                showToast("豆瓣公开通道未匹配到《\(item.title)》")
+                return
+            }
+            let summary = try DoubanSyncService.mergeSyncedItems([found], into: database)
+            reloadLibrary()
+            showToast("已关联豆瓣条目 ID \(found.doubanId)（匹配 \(summary.matchedExisting)）")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    func syncOMDbRatings(for item: MediaItem) async {
+        guard let database else { return }
+        guard let imdbId = item.imdbId, !imdbId.isEmpty else {
+            showToast("请先通过 TMDB 刮削获取 imdb_id 再同步烂番茄/Metascore")
+            return
+        }
+        let client = OMDbClient(apiKey: omdbAPIKey)
+        guard client.isConfigured else {
+            showingSettings = true
+            showToast("请先在暗房设置中填写免费 OMDb API Key")
+            return
+        }
+        do {
+            let bundle = try await client.fetchRatings(imdbId: imdbId)
+            var updated = item
+            if let rt = bundle.rottenTomatoesPercent {
+                updated.ratings.removeAll { $0.source == .rottenTomatoes }
+                updated.ratings.append(ExternalRating(mediaId: item.id, source: .rottenTomatoes, score: rt, voteCount: 0))
+            }
+            if let meta = bundle.metascore {
+                updated.ratings.removeAll { $0.source == .metacritic }
+                updated.ratings.append(ExternalRating(mediaId: item.id, source: .metacritic, score: meta, voteCount: 0))
+            }
+            try database.upsertMediaItem(updated)
+            reloadLibrary()
+            showToast("已更新《\(item.title)》烂番茄与 Metascore 评分")
+        } catch {
+            showToast("OMDb 同步失败：\(error.localizedDescription)")
+        }
+    }
+
+    func pickAndImportRatingsCSV() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.title = "导入豆瓣或 IMDb 导出的 CSV 片单文件"
+        if panel.runModal() == .OK, let url = panel.url, let database {
+            do {
+                let raw = try String(contentsOf: url, encoding: .utf8)
+                let summary = try DoubanSyncService.importRatingsCSV(raw, into: database)
+                reloadLibrary()
+                showToast("CSV 导入完成：匹配 \(summary.matchedExisting) 部，新增 \(summary.createdNew) 部，写入评分 \(summary.updatedRatings) 条")
+            } catch {
+                showToast("CSV 导入失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func applyManualRematch(
+        for item: MediaItem,
+        title: String,
+        originalTitle: String,
+        year: Int,
+        imdbId: String?,
+        doubanURLOrId: String?,
+        tmdbCandidate: TMDBSearchCandidate? = nil
+    ) {
+        guard let database else { return }
+        var updated = item
+        if let cand = tmdbCandidate {
+            updated.tmdbId = cand.id
+            updated.mediaType = cand.mediaType
+            updated.title = cand.title
+            updated.originalTitle = cand.originalTitle
+            if let y = cand.releaseYear { updated.releaseYear = y }
+            if !cand.overview.isEmpty { updated.overview = cand.overview }
+            updated.posterURL = cand.posterURL
+            updated.backdropURL = cand.backdropURL
+        } else {
+            if !title.isEmpty { updated.title = title }
+            if !originalTitle.isEmpty { updated.originalTitle = originalTitle }
+            updated.releaseYear = year
+        }
+        if let imdbId, !imdbId.trimmingCharacters(in: .whitespaces).isEmpty {
+            updated.imdbId = imdbId.trimmingCharacters(in: .whitespaces)
+        }
+        if let rawDouban = doubanURLOrId, let dId = DoubanSyncService.extractDoubanId(from: rawDouban) {
+            updated.doubanId = dId
+        }
+        updated.matchConfidence = 100
+
+        if let imdb = updated.imdbId, let offline = try? database.lookupImdbOfflineRating(imdbId: imdb) {
+            updated.ratings.removeAll { $0.source == .imdb }
+            updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: offline.averageRating, voteCount: offline.numVotes))
+        }
+
+        do {
+            try database.upsertMediaItem(updated)
+            reloadLibrary()
+            rematchTargetMedia = nil
+            showToast("已完成人工纠偏：《\(updated.title)》")
+        } catch {
+            showToast("保存纠偏失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Phase 3: iCloud Drive / WebDAV Sync & Kodi/Jellyfin .nfo Export
+
+    func pushICloudSnapshot() {
+        guard let database else { return }
+        do {
+            let folder = CloudSyncService.defaultICloudDriveDirectory()
+            let (url, report) = try CloudSyncService.pushToSyncFolder(folder, database: database)
+            showToast("已导出 \(report.exportedCount) 部片库快照至 iCloud：\(url.lastPathComponent)")
+        } catch {
+            showToast("iCloud 同步上传失败：\(error.localizedDescription)")
+        }
+    }
+
+    func pullICloudSnapshot() {
+        guard let database else { return }
+        do {
+            let folder = CloudSyncService.defaultICloudDriveDirectory()
+            let report = try CloudSyncService.pullFromSyncFolder(folder, database: database)
+            reloadLibrary()
+            showToast("iCloud 合并完成：新增 \(report.mergedNewCount) 部，更新 \(report.updatedCount) 部")
+        } catch {
+            showToast("iCloud 拉取失败：\(error.localizedDescription)")
+        }
+    }
+
+    func pushWebDAVSnapshot() async {
+        guard let database else { return }
+        isCloudSyncing = true
+        defer { isCloudSyncing = false }
+        do {
+            let report = try await CloudSyncService.pushToWebDAV(
+                endpointURL: webdavURL,
+                username: webdavUsername,
+                password: webdavPassword,
+                database: database
+            )
+            showToast("WebDAV 上传成功：已同步 \(report.exportedCount) 部影片元数据")
+        } catch {
+            showToast("WebDAV 上传失败：\(error.localizedDescription)")
+        }
+    }
+
+    func pullWebDAVSnapshot() async {
+        guard let database else { return }
+        isCloudSyncing = true
+        defer { isCloudSyncing = false }
+        do {
+            let report = try await CloudSyncService.pullFromWebDAV(
+                endpointURL: webdavURL,
+                username: webdavUsername,
+                password: webdavPassword,
+                database: database
+            )
+            reloadLibrary()
+            showToast("WebDAV 拉取合并完成：新增 \(report.mergedNewCount) 部，更新 \(report.updatedCount) 部")
+        } catch {
+            showToast("WebDAV 拉取失败：\(error.localizedDescription)")
+        }
+    }
+
+    func exportNFO(for item: MediaItem) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.title = "选择导出 Kodi/Jellyfin .nfo 的目标文件夹"
+        if panel.runModal() == .OK, let dir = panel.url {
+            do {
+                let out = try CloudSyncService.exportNFO(for: item, to: dir)
+                showToast("已导出 Kodi/Jellyfin 兼容文件：\(out.lastPathComponent)")
+            } catch {
+                showToast("导出 .nfo 失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func exportAllNFO() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.title = "批量导出全部影片的 Kodi/Jellyfin .nfo 文件"
+        if panel.runModal() == .OK, let dir = panel.url {
+            var count = 0
+            for item in mediaItems {
+                if (try? CloudSyncService.exportNFO(for: item, to: dir)) != nil {
+                    count += 1
+                }
+            }
+            showToast("已批量导出 \(count) 份 Kodi/Jellyfin .nfo 文件")
+        }
+    }
+}

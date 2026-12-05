@@ -1,8 +1,24 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import ZReelCore
+
+enum MiniStageCorner {
+    case topLeading, topTrailing, bottomLeading, bottomTrailing
+
+    var alignment: Alignment {
+        switch self {
+        case .topLeading: return .topLeading
+        case .topTrailing: return .topTrailing
+        case .bottomLeading: return .bottomLeading
+        case .bottomTrailing: return .bottomTrailing
+        }
+    }
+}
 
 struct ContentView: View {
     @Bindable var state: AppState
+    @State private var miniStageCorner: MiniStageCorner = .bottomTrailing
+    @State private var miniStageDragOffset: CGSize = .zero
 
     var body: some View {
         ZStack {
@@ -52,9 +68,63 @@ struct ContentView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+
+            if state.isAppLocked {
+                appLockOverlay
+            }
+
+            if !state.hasAcceptedCompliance {
+                ComplianceGateOverlay {
+                    state.hasAcceptedCompliance = true
+                }
+            }
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.activeSpace)
         .animation(.easeInOut(duration: 0.2), value: state.toastMessage)
+        .sheet(isPresented: $state.showingSettings) {
+            SettingsSheetView(state: state)
+        }
+        .sheet(item: $state.rematchTargetMedia) { media in
+            RematchSheetView(state: state, media: media)
+        }
+        .sheet(item: $state.editingNotesMedia) { media in
+            NotesEditorSheetView(state: state, media: media)
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleFileDrop(providers)
+        }
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: URL.self) }) else {
+            return false
+        }
+        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else { return }
+            Task { @MainActor in
+                let ext = url.pathExtension.lowercased()
+                if ext == "torrent" {
+                    state.openTorrentFile(url)
+                } else if SubtitleParser.supportedExtensions.contains(ext) {
+                    do {
+                        try state.playerEngine.loadExternalSubtitle(url: url)
+                        state.showToast("已拖入外挂字幕：\(url.lastPathComponent)")
+                    } catch {
+                        state.showToast("字幕解析失败：\(error.localizedDescription)")
+                    }
+                } else if LocalDirectoryScanner.videoExtensions.contains(ext) {
+                    state.openLocalVideoFile(url)
+                } else {
+                    var isDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                        state.scanLocalDirectory(url)
+                    } else {
+                        state.showToast("不支持的文件格式：.\(ext)")
+                    }
+                }
+            }
+        }
+        return true
     }
 
     private var ambientGlowLayer: some View {
@@ -157,19 +227,41 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
 
-            // Sidecar pulse chip
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(state.engineConnected ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)
-                    .frame(width: 6, height: 6)
-                Text(state.engineConnected ? state.engineSpeedText : "Engine 就绪")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(state.engineConnected ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)
+            if state.appLockEnabled {
+                Button {
+                    state.lockNow()
+                } label: {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 11))
+                        .frame(width: 26, height: 26)
+                        .background(Color.white.opacity(0.05), in: Circle())
+                        .foregroundStyle(ZReelTheme.tungsten)
+                }
+                .buttonStyle(.plain)
+                .help("立即锁定 ZReel")
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(Color.white.opacity(0.04), in: Capsule())
-            .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
+
+            // Sidecar pulse chip (click to open console/settings)
+            Button {
+                state.showingSettings = true
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(state.engineConnected ? ZReelTheme.doubanGreen : Color.orange)
+                        .frame(width: 6, height: 6)
+                    Text(state.engineSpeedText)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(state.engineConnected ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.04), in: Capsule())
+                .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
@@ -180,22 +272,30 @@ struct ContentView: View {
     }
 
     private var miniStageOverlay: some View {
-        VStack {
-            Spacer()
-            HStack {
-                Spacer()
+        GeometryReader { geo in
+            ZStack(alignment: miniStageCorner.alignment) {
+                Color.clear
                 VStack(spacing: 0) {
-                    ZStack {
-                        LinearGradient(
-                            colors: [Color(hex: state.activePlayingMedia?.accentHex ?? "#E8A849").opacity(0.55), ZReelTheme.void],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                    ZStack(alignment: .bottomTrailing) {
+                        TheaterVideoSurfaceView(
+                            player: state.playerEngine.avPlayer,
+                            fillMode: true
                         )
-                        Image(systemName: state.isPlaying ? "waveform" : "pause.fill")
-                            .font(.system(size: 22))
-                            .foregroundStyle(ZReelTheme.tungsten)
+                        .frame(width: 280, height: 158)
+                        .background(Color.black)
+
+                        Button {
+                            state.togglePlayPause()
+                        } label: {
+                            Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .frame(width: 26, height: 26)
+                                .background(ZReelTheme.void.opacity(0.76), in: Circle())
+                                .foregroundStyle(ZReelTheme.tungsten)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(8)
                     }
-                    .frame(height: 92)
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -203,7 +303,7 @@ struct ContentView: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(ZReelTheme.textPrimary)
                                 .lineLimit(1)
-                            Text("点击返回影院剧场")
+                            Text("拖拽吸附四角 · 点击返回剧场")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(ZReelTheme.doubanGreen)
                         }
@@ -221,12 +321,41 @@ struct ContentView: View {
                     .padding(10)
                     .background(ZReelTheme.surface)
                 }
-                .frame(width: 256)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(ZReelTheme.tungsten.opacity(0.5), lineWidth: 1))
+                .frame(width: 280)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.tungsten.opacity(0.5), lineWidth: 1))
                 .shadow(color: .black.opacity(0.65), radius: 22)
+                .padding(.top, 64)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+                .offset(miniStageDragOffset)
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            miniStageDragOffset = value.translation
+                        }
+                        .onEnded { value in
+                            let currentX: CGFloat = (miniStageCorner == .topLeading || miniStageCorner == .bottomLeading) ? 160 : (geo.size.width - 160)
+                            let currentY: CGFloat = (miniStageCorner == .topLeading || miniStageCorner == .topTrailing) ? 160 : (geo.size.height - 160)
+                            let targetX = currentX + value.predictedEndTranslation.width
+                            let targetY = currentY + value.predictedEndTranslation.height
+                            let isLeft = targetX < geo.size.width * 0.5
+                            let isTop = targetY < geo.size.height * 0.5
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                                if isTop && isLeft {
+                                    miniStageCorner = .topLeading
+                                } else if isTop {
+                                    miniStageCorner = .topTrailing
+                                } else if isLeft {
+                                    miniStageCorner = .bottomLeading
+                                } else {
+                                    miniStageCorner = .bottomTrailing
+                                }
+                                miniStageDragOffset = .zero
+                            }
+                        }
+                )
                 .onTapGesture { state.activeSpace = .theater }
-                .padding(20)
             }
         }
     }
@@ -256,12 +385,11 @@ struct ContentView: View {
                 Divider().overlay(ZReelTheme.hairline)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    if state.omniQuery.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("magnet:?") {
-                        let parsed = MediaFilenameParser.parse(state.omniQuery)
+                    if let expandedMagnet = MediaFilenameParser.expandBareInfoHashIfNeeded(state.omniQuery) {
+                        let parsed = MediaFilenameParser.parse(expandedMagnet)
                         Button {
-                            let q = state.omniQuery
                             state.showingOmniCommand = false
-                            state.playMagnetURI(q)
+                            state.playMagnetURI(expandedMagnet)
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -289,6 +417,7 @@ struct ContentView: View {
                             state.omniQuery.isEmpty
                                 || $0.title.localizedCaseInsensitiveContains(state.omniQuery)
                                 || $0.originalTitle.localizedCaseInsensitiveContains(state.omniQuery)
+                                || $0.director.localizedCaseInsensitiveContains(state.omniQuery)
                         }
                         ForEach(filtered.prefix(5)) { item in
                             Button {
@@ -321,6 +450,45 @@ struct ContentView: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        if !state.omniQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                            HStack(spacing: 8) {
+                                Button("在聚合源中搜索「\(state.omniQuery)」→") {
+                                    state.aggregatorQuery = state.omniQuery
+                                    state.browserSubMode = .aggregator
+                                    state.activeSpace = .browser
+                                    state.showingOmniCommand = false
+                                    Task { await state.runAggregatorSearch() }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                if !state.tmdbAPIKey.isEmpty {
+                                    Button("查 TMDB 全球库") {
+                                        Task { await state.searchOmniTMDB() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(.top, 4)
+
+                            ForEach(state.omniTMDBResults.prefix(3)) { cand in
+                                HStack {
+                                    Text("[TMDB] \(cand.title)")
+                                        .font(.system(size: 12, weight: .medium))
+                                    if let y = cand.releaseYear {
+                                        Text("(\(y))").font(.caption).foregroundStyle(ZReelTheme.textMuted)
+                                    }
+                                    Spacer()
+                                    Text("★ \(String(format: "%.1f", cand.voteAverage))")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(ZReelTheme.tungsten)
+                                }
+                                .padding(7)
+                                .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 7))
+                            }
+                        }
                     }
                 }
                 .padding(12)
@@ -333,12 +501,51 @@ struct ContentView: View {
         }
     }
 
+    private var appLockOverlay: some View {
+        ZStack {
+            ZReelTheme.void.opacity(0.96).ignoresSafeArea()
+            VStack(spacing: 16) {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(LinearGradient(colors: [ZReelTheme.tungsten, Color(hex: "#B57322")], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 56, height: 56)
+                    .overlay(
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundStyle(ZReelTheme.void)
+                    )
+                Text("ZReel 私人影院已锁定")
+                    .font(.system(size: 20, weight: .bold, design: .serif))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+                Text("使用 \(AppLockService.biometryLabel()) 验证身份以访问片库与播放记录")
+                    .font(.callout)
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                Button {
+                    Task { await state.unlockWithBiometrics() }
+                } label: {
+                    Label("使用 \(AppLockService.biometryLabel()) 解锁", systemImage: "touchid")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(ZReelTheme.void)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(32)
+            .background(ZReelTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(ZReelTheme.tungsten.opacity(0.35), lineWidth: 1))
+        }
+        .task {
+            await state.unlockWithBiometrics()
+        }
+    }
+
     private func handleOmniSubmit() {
         let q = state.omniQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        if q.lowercased().hasPrefix("magnet:?") {
+        if let magnet = MediaFilenameParser.expandBareInfoHashIfNeeded(q) {
             state.showingOmniCommand = false
-            state.playMagnetURI(q)
+            state.playMagnetURI(magnet)
         } else if q.lowercased().hasPrefix("http://") || q.lowercased().hasPrefix("https://") {
             state.browserURLString = q
             state.activeSpace = .browser

@@ -74,22 +74,34 @@ public enum MediaFilenameParser {
         }
 
         var releaseYear: Int? = nil
-        if let yearGroups = firstGroups(pattern: #"(?:^|[\.\s_\-\(\[])((?:19|20)\d{2})(?:[\.\s_\-\)\]]|$)"#, in: text),
-           let yStr = yearGroups.first, let y = Int(yStr), (1920...2035).contains(y) {
-            releaseYear = y
+        var yearCutRange: Range<String.Index>? = nil
+        if let regex = try? NSRegularExpression(pattern: #"(?:^|[\.\s_\-\(\[])((?:19|20)\d{2})(?=[\.\s_\-\)\]]|$)"#, options: []) {
+            let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            for match in matches {
+                if let r = Range(match.range(at: 1), in: text),
+                   let fullR = Range(match.range, in: text),
+                   let y = Int(text[r]),
+                   (1920...2035).contains(y) {
+                    releaseYear = y
+                    yearCutRange = fullR
+                }
+            }
         }
 
-        // Cut title before year, SxxExx, or technical resolution markers
+        // Cut title before the resolved release year, SxxExx, or technical resolution markers
         var titleCut = text
-        let cutPatterns = [
-            #"(?:^|[\.\s_\-\(\[])((?:19|20)\d{2})(?:[\.\s_\-\)\]]|$)"#,
-            #"(?i)S\d{1,2}E\d{1,3}"#,
-            #"(?i)(2160p|1080p|720p|4K|UHD|BluRay|WEB-DL|REMUX)"#
-        ]
-        for pat in cutPatterns {
-            if let range = firstMatchRange(pattern: pat, in: titleCut), range.lowerBound > titleCut.startIndex {
-                titleCut = String(titleCut[..<range.lowerBound])
-                break
+        if let yr = yearCutRange, yr.lowerBound > titleCut.startIndex {
+            titleCut = String(titleCut[..<yr.lowerBound])
+        } else {
+            let cutPatterns = [
+                #"(?i)S\d{1,2}E\d{1,3}"#,
+                #"(?i)(2160p|1080p|720p|4K|UHD|BluRay|WEB-DL|REMUX)"#
+            ]
+            for pat in cutPatterns {
+                if let range = firstMatchRange(pattern: pat, in: titleCut), range.lowerBound > titleCut.startIndex {
+                    titleCut = String(titleCut[..<range.lowerBound])
+                    break
+                }
             }
         }
 
@@ -114,6 +126,16 @@ public enum MediaFilenameParser {
 
     public static func extractInfoHash(from magnetURI: String) -> String? {
         firstGroups(pattern: #"(?i)xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})"#, in: magnetURI)?.first?.lowercased()
+    }
+
+    /// Detects a bare 40-char hex InfoHash and expands it to a valid `magnet:?` URI.
+    public static func expandBareInfoHashIfNeeded(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("magnet:?") { return trimmed }
+        if trimmed.count == 40 && trimmed.allSatisfy(\.isHexDigit) {
+            return "magnet:?xt=urn:btih:\(trimmed.lowercased())"
+        }
+        return nil
     }
 
     private static func replacing(pattern: String, in text: String, with template: String) -> String {

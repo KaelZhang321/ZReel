@@ -1,0 +1,543 @@
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::Response;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use base64::Engine as _;
+use bytes::Bytes;
+use librqbit::api::TorrentIdOrHash;
+use librqbit::{AddTorrent, AddTorrentOptions, Api, TorrentStatsState};
+use tokio::sync::Mutex;
+use tokio_stream::wrappers::IntervalStream;
+use tokio_stream::{Stream, StreamExt};
+
+use crate::auth::auth_middleware;
+use crate::cache::{
+    compute_dir_stats, prune_cache_lru, save_file_hardlink_or_copy, validate_safe_destination_dir,
+};
+use crate::cast::{
+    handle_cast_grant, handle_cast_grant_file, handle_cast_revoke, ActiveLanCast,
+};
+use crate::models::{
+    AddTorrentRequest, CachePruneRequest, CachePruneResponse, CacheStatsResponse, DeleteQuery,
+    EngineTorrentFile, EngineTorrentResponse, ErrorBody, HealthResponse, SaveTorrentFileRequest,
+    SaveTorrentFileResponse,
+};
+use crate::streaming::{
+    coalesce_bitfield_ranges, is_subtitle_file, is_video_candidate, select_primary_video_file,
+    serve_torrent_stream, spawn_head_tail_prefetch,
+};
+
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const DEFAULT_PUBLIC_TRACKERS: &[&str] = &[
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "https://tracker.tamersunion.org:443/announce",
+];
+
+#[derive(Clone)]
+pub struct AppState {
+    pub api: Option<Api>,
+    pub token: Option<String>,
+    pub port: u16,
+    pub cache_dir: PathBuf,
+    pub lan_cast: Arc<Mutex<Option<ActiveLanCast>>>,
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let shared_state = Arc::new(state);
+    Router::new()
+        .route("/health", get(handle_health))
+        .route("/api/v1/events", get(handle_sse_events))
+        .route("/api/v1/torrents", get(handle_list_torrents).post(handle_add_torrent))
+        .route(
+            "/api/v1/torrents/{id_or_hash}",
+            get(handle_get_torrent).delete(handle_delete_torrent),
+        )
+        .route(
+            "/api/v1/torrents/{id_or_hash}/save",
+            post(handle_save_torrent_file),
+        )
+        .route("/api/v1/cache/stats", get(handle_cache_stats))
+        .route("/api/v1/cache/prune", post(handle_cache_prune))
+        .route("/api/v1/cast/grant", post(handle_cast_grant))
+        .route("/api/v1/cast/grant-file", post(handle_cast_grant_file))
+        .route("/api/v1/cast/revoke", delete(handle_cast_revoke))
+        .route(
+            "/stream/{id_or_hash}/{file_id}",
+            get(handle_stream_file).head(handle_stream_file),
+        )
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&shared_state),
+            auth_middleware,
+        ))
+        .with_state(shared_state)
+}
+
+async fn handle_health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> {
+    let (active_streams, total_dl) = if let Some(ref api) = state.api {
+        let list = api.api_torrent_list_ext(librqbit::api::ApiTorrentListOpts { with_stats: true });
+        let dl: u64 = list
+            .torrents
+            .iter()
+            .filter_map(|t| t.stats.as_ref())
+            .filter_map(|s| s.live.as_ref())
+            .map(|l| l.download_speed.as_bytes())
+            .sum();
+        (list.torrents.len(), dl)
+    } else {
+        (0, 0)
+    };
+
+    Json(HealthResponse {
+        status: "ok".to_string(),
+        engine: "zreel-engine-librqbit".to_string(),
+        version: ENGINE_VERSION.to_string(),
+        librqbit_version: librqbit::version().to_string(),
+        active_streams,
+        total_download_bytes_per_sec: total_dl,
+        cache_dir: state.cache_dir.to_string_lossy().to_string(),
+    })
+}
+
+fn collect_torrents_snapshot(api: &Api, port: u16, token: Option<&str>) -> Vec<EngineTorrentResponse> {
+    let list = api.api_torrent_list_ext(librqbit::api::ApiTorrentListOpts { with_stats: true });
+    let mut results = Vec::with_capacity(list.torrents.len());
+    for item in list.torrents {
+        let idx = item
+            .id
+            .map(TorrentIdOrHash::Id)
+            .or_else(|| TorrentIdOrHash::parse(&item.info_hash).ok());
+        if let Some(target) = idx {
+            if let Ok(resp) = build_torrent_response(api, target, port, token) {
+                results.push(resp);
+            }
+        }
+    }
+    results
+}
+
+/// Real-time Server-Sent Events stream pushing active torrent stats (peers, speed, bitfield ranges) every 1s.
+async fn handle_sse_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let interval = tokio::time::interval(Duration::from_secs(1));
+    let stream = IntervalStream::new(interval).map(move |_| {
+        let payload = if let Some(ref api) = state.api {
+            let list = collect_torrents_snapshot(api, state.port, state.token.as_deref());
+            serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
+        } else {
+            "[]".to_string()
+        };
+        Ok(Event::default().event("torrents").data(payload))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("keep-alive"))
+}
+
+async fn handle_list_torrents(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<EngineTorrentResponse>>, (StatusCode, Json<ErrorBody>)> {
+    let api = require_api(&state)?;
+    Ok(Json(collect_torrents_snapshot(
+        api,
+        state.port,
+        state.token.as_deref(),
+    )))
+}
+
+async fn handle_add_torrent(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<AddTorrentRequest>,
+) -> Result<(StatusCode, Json<EngineTorrentResponse>), (StatusCode, Json<ErrorBody>)> {
+    let api = require_api(&state)?;
+
+    let mut trackers: Vec<String> = DEFAULT_PUBLIC_TRACKERS.iter().map(|s| s.to_string()).collect();
+    if let Some(extra) = req.trackers {
+        for tr in extra {
+            if !trackers.contains(&tr) {
+                trackers.push(tr);
+            }
+        }
+    }
+
+    let opts = AddTorrentOptions {
+        overwrite: true,
+        trackers: Some(trackers),
+        ..Default::default()
+    };
+
+    let add = if let Some(ref b64) = req.torrent_base64 {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("invalid torrent_base64: {}", e)))?;
+        AddTorrent::from_bytes(Bytes::from(raw))
+    } else if let Some(ref magnet) = req.magnet {
+        let trimmed = magnet.trim();
+        if trimmed.is_empty() {
+            return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
+        }
+        AddTorrent::from_url(trimmed.to_string())
+    } else {
+        return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
+    };
+
+    let added = api
+        .api_add_torrent(add, Some(opts))
+        .await
+        .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("failed to add torrent: {}", e)))?;
+
+    let target = added
+        .id
+        .map(TorrentIdOrHash::Id)
+        .or_else(|| TorrentIdOrHash::parse(&added.details.info_hash).ok())
+        .ok_or_else(|| err_json(StatusCode::INTERNAL_SERVER_ERROR, "torrent added without id"))?;
+
+    let resp = build_torrent_response(api, target, state.port, state.token.as_deref())
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    spawn_head_tail_prefetch(api.clone(), target, resp.primary_file_index);
+
+    Ok((StatusCode::CREATED, Json(resp)))
+}
+
+async fn handle_get_torrent(
+    State(state): State<Arc<AppState>>,
+    Path(id_or_hash): Path<String>,
+) -> Result<Json<EngineTorrentResponse>, (StatusCode, Json<ErrorBody>)> {
+    let api = require_api(&state)?;
+    let target = TorrentIdOrHash::parse(&id_or_hash)
+        .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("invalid torrent id/hash: {}", e)))?;
+    let resp = build_torrent_response(api, target, state.port, state.token.as_deref())
+        .map_err(|e| err_json(StatusCode::NOT_FOUND, e))?;
+    Ok(Json(resp))
+}
+
+async fn handle_delete_torrent(
+    State(state): State<Arc<AppState>>,
+    Path(id_or_hash): Path<String>,
+    Query(query): Query<DeleteQuery>,
+) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
+    let api = require_api(&state)?;
+    let target = TorrentIdOrHash::parse(&id_or_hash)
+        .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("invalid torrent id/hash: {}", e)))?;
+    if query.delete_files {
+        api.api_torrent_action_delete(target)
+            .await
+            .map_err(|e| err_json(StatusCode::NOT_FOUND, format!("delete failed: {}", e)))?;
+    } else {
+        api.api_torrent_action_forget(target)
+            .await
+            .map_err(|e| err_json(StatusCode::NOT_FOUND, format!("forget failed: {}", e)))?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_stream_file(
+    State(state): State<Arc<AppState>>,
+    method: Method,
+    Path((id_or_hash, file_id)): Path<(String, usize)>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let api = require_api(&state)?;
+    serve_torrent_stream(api, method, &id_or_hash, file_id, &headers).await
+}
+
+/// Uses `spawn_blocking` so recursive disk walking never blocks Tokio's HTTP 206 streaming threads.
+async fn handle_cache_stats(State(state): State<Arc<AppState>>) -> Json<CacheStatsResponse> {
+    let cache_dir = state.cache_dir.clone();
+    let (used_bytes, file_count) = tokio::task::spawn_blocking(move || compute_dir_stats(&cache_dir))
+        .await
+        .unwrap_or((0, 0));
+    let torrent_count = state
+        .api
+        .as_ref()
+        .map(|api| api.api_torrent_list().torrents.len())
+        .unwrap_or(0);
+    Json(CacheStatsResponse {
+        cache_dir: state.cache_dir.to_string_lossy().to_string(),
+        used_bytes,
+        file_count,
+        torrent_count,
+    })
+}
+
+/// Runs LRU file eviction on a blocking thread pool to keep active streams stutter-free.
+async fn handle_cache_prune(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<CachePruneRequest>,
+) -> Result<Json<CachePruneResponse>, (StatusCode, Json<ErrorBody>)> {
+    let mut protected = HashSet::new();
+    if let Some(ref api) = state.api {
+        let list = api.api_torrent_list_ext(librqbit::api::ApiTorrentListOpts { with_stats: true });
+        for t in list.torrents {
+            let is_live = matches!(
+                t.stats.as_ref().map(|s| &s.state),
+                Some(TorrentStatsState::Live)
+            );
+            if is_live {
+                protected.insert(PathBuf::from(t.output_folder));
+            }
+        }
+    }
+
+    let cache_dir = state.cache_dir.clone();
+    let max_bytes = req.max_bytes;
+    let report = tokio::task::spawn_blocking(move || prune_cache_lru(&cache_dir, max_bytes, &protected))
+        .await
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("task join failed: {}", e)))?
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("cache prune failed: {}", e)))?;
+    Ok(Json(report))
+}
+
+/// Runs hardlink or multi-GB fallback copy on a blocking thread pool so live HTTP streams remain responsive.
+async fn handle_save_torrent_file(
+    State(state): State<Arc<AppState>>,
+    Path(id_or_hash): Path<String>,
+    Json(req): Json<SaveTorrentFileRequest>,
+) -> Result<Json<SaveTorrentFileResponse>, (StatusCode, Json<ErrorBody>)> {
+    let api = require_api(&state)?;
+    let dest_dir = validate_safe_destination_dir(&req.destination_dir)
+        .map_err(|e| err_json(StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let target = TorrentIdOrHash::parse(&id_or_hash)
+        .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("invalid torrent id/hash: {}", e)))?;
+    let details = api
+        .api_torrent_details(target)
+        .map_err(|e| err_json(StatusCode::NOT_FOUND, format!("torrent not found: {}", e)))?;
+    let files = details.files.unwrap_or_default();
+    let file = files
+        .get(req.file_index)
+        .ok_or_else(|| err_json(StatusCode::BAD_REQUEST, "file_index out of range"))?;
+
+    let mut source_path = PathBuf::from(&details.output_folder);
+    for comp in &file.components {
+        source_path.push(comp);
+    }
+    let fallback = PathBuf::from(&details.output_folder).join(&file.name);
+
+    let resp = tokio::task::spawn_blocking(move || {
+        let resolved = if source_path.exists() {
+            source_path
+        } else if fallback.exists() {
+            fallback
+        } else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "cached torrent file does not exist on disk yet",
+            ));
+        };
+        save_file_hardlink_or_copy(&resolved, &dest_dir)
+    })
+    .await
+    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, format!("task join failed: {}", e)))?
+    .map_err(|e| {
+        let status = if e.kind() == std::io::ErrorKind::NotFound {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        err_json(status, format!("save failed: {}", e))
+    })?;
+
+    Ok(Json(resp))
+}
+
+fn build_torrent_response(
+    api: &Api,
+    target: TorrentIdOrHash,
+    port: u16,
+    token: Option<&str>,
+) -> Result<EngineTorrentResponse, String> {
+    let details = api
+        .api_torrent_details(target)
+        .map_err(|e| format!("torrent details error: {}", e))?;
+    let stats = api
+        .api_stats_v1(target)
+        .map_err(|e| format!("torrent stats error: {}", e))?;
+
+    let files: Vec<EngineTorrentFile> = details
+        .files
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(index, f)| EngineTorrentFile {
+            index,
+            is_video: is_video_candidate(&f.name, f.length),
+            is_subtitle: is_subtitle_file(&f.name),
+            name: f.name,
+            length: f.length,
+        })
+        .collect();
+
+    let primary_file_index = select_primary_video_file(&files).unwrap_or(0);
+
+    let (peers, seeders, dl_bps, ul_bps) = if let Some(ref live) = stats.live {
+        (
+            live.snapshot.peer_stats.live,
+            live.snapshot.peer_stats.live_seeders,
+            live.download_speed.as_bytes(),
+            live.upload_speed.as_bytes(),
+        )
+    } else {
+        (0, 0, 0, 0)
+    };
+
+    let state_label = match stats.state {
+        TorrentStatsState::Initializing { .. } => "initializing",
+        TorrentStatsState::Live => "live",
+        TorrentStatsState::Paused => "paused",
+        TorrentStatsState::Error => "error",
+    }
+    .to_string();
+
+    let buffered_ranges = match api.api_dump_haves(target) {
+        Ok((bf, total_pieces)) => {
+            let bits: Vec<bool> = (0..total_pieces as usize)
+                .map(|idx| bf.get(idx).map(|b| *b).unwrap_or(false))
+                .collect();
+            coalesce_bitfield_ranges(&bits)
+        }
+        Err(_) => Vec::new(),
+    };
+
+    let mut stream_url = format!(
+        "http://127.0.0.1:{}/stream/{}/{}",
+        port, details.info_hash, primary_file_index
+    );
+    if let Some(tok) = token {
+        if !tok.is_empty() {
+            stream_url.push_str(&format!("?token={}", tok));
+        }
+    }
+
+    let short_hash: String = details.info_hash.chars().take(8).collect();
+    let name = details
+        .name
+        .unwrap_or_else(|| format!("torrent-{}", short_hash));
+
+    Ok(EngineTorrentResponse {
+        id: details.id,
+        info_hash: details.info_hash,
+        name,
+        state: state_label,
+        stream_url,
+        primary_file_index,
+        peers,
+        seeders,
+        download_bytes_per_sec: dl_bps,
+        upload_bytes_per_sec: ul_bps,
+        progress_bytes: stats.progress_bytes,
+        total_bytes: stats.total_bytes,
+        finished: stats.finished,
+        buffered_ranges,
+        files,
+    })
+}
+
+pub fn require_api(state: &AppState) -> Result<&Api, (StatusCode, Json<ErrorBody>)> {
+    state
+        .api
+        .as_ref()
+        .ok_or_else(|| err_json(StatusCode::SERVICE_UNAVAILABLE, "librqbit session not initialized"))
+}
+
+pub fn err_json(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<ErrorBody>) {
+    (status, Json(ErrorBody { error: msg.into() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn test_auth_middleware_and_health_route() {
+        let state = AppState {
+            api: None,
+            token: Some("zreel-secret-token".to_string()),
+            port: 19527,
+            cache_dir: PathBuf::from("/tmp/zreel-test"),
+            lan_cast: Arc::new(Mutex::new(None)),
+        };
+        let app = build_router(state);
+
+        let unauth = app
+            .clone()
+            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .header("Authorization", "Bearer zreel-secret-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth.status(), StatusCode::OK);
+
+        let query_auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/health?token=zreel-secret-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(query_auth.status(), StatusCode::OK);
+
+        let sse_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/events?token=zreel-secret-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sse_resp.status(), StatusCode::OK);
+        assert_eq!(
+            sse_resp
+                .headers()
+                .get(http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+
+        let bad_file_cast = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/cast/grant-file")
+                    .header("Authorization", "Bearer zreel-secret-token")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(r#"{"file_path":"../etc/passwd"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_file_cast.status(), StatusCode::BAD_REQUEST);
+    }
+}
