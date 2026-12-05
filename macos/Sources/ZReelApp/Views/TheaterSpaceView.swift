@@ -115,6 +115,8 @@ struct TheaterSpaceView: View {
     @State private var activeTab: TheaterInspectorTab = .stream
     @State private var showingDLNAPopover: Bool = false
     @State private var showingSourceSwitchPopover: Bool = false
+    @State private var showingEpisodesPopover: Bool = false
+    @State private var selectedPopoverSeason: Int? = nil
     @State private var pipBox = PiPControllerBox()
     @State private var isHUDVisible: Bool = true
     @State private var isHoveringControls: Bool = false
@@ -186,6 +188,9 @@ struct TheaterSpaceView: View {
         .onChange(of: showingSourceSwitchPopover) { _, _ in
             bumpHUDActivity()
         }
+        .onChange(of: showingEpisodesPopover) { _, _ in
+            bumpHUDActivity()
+        }
         .onDisappear {
             hudHideTask?.cancel()
         }
@@ -204,6 +209,7 @@ struct TheaterSpaceView: View {
               (state.activePlayingSource != nil || state.activeEpisode != nil),
               !showingDLNAPopover,
               !showingSourceSwitchPopover,
+              !showingEpisodesPopover,
               !isHoveringControls else {
             return
         }
@@ -216,6 +222,7 @@ struct TheaterSpaceView: View {
                       state.streamLoadErrorMessage == nil,
                       !showingDLNAPopover,
                       !showingSourceSwitchPopover,
+                      !showingEpisodesPopover,
                       !isHoveringControls else { return }
                 withAnimation(.easeInOut(duration: 0.45)) {
                     isHUDVisible = false
@@ -566,6 +573,50 @@ struct TheaterSpaceView: View {
                     .animation(.easeInOut(duration: 0.35), value: isHUDVisible)
                 }
 
+                // Floating Skip Intro / Next Episode Quick Capsule (bottom-right above cockpit)
+                if state.streamLoadErrorMessage == nil && !state.isPreparingStream {
+                    HStack {
+                        Spacer()
+                        if let intro = state.activeSkipPolicy?.skipIntroSeconds,
+                           intro >= 3,
+                           snap.duration > intro + 10,
+                           snap.currentTime < intro - 1 {
+                            Button {
+                                state.hasAppliedIntroSkipForCurrentItem = true
+                                state.playerEngine.seek(to: intro)
+                                state.showToast("已跳过片头")
+                            } label: {
+                                Label("跳过片头 (\(Int(intro))s)", systemImage: "forward.end.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundStyle(ZReelTheme.void)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(ZReelTheme.tungsten, in: Capsule())
+                                    .shadow(color: .black.opacity(0.5), radius: 10)
+                            }
+                            .buttonStyle(.plain)
+                        } else if let nextEp = state.nextEpisodeInActiveList,
+                                  snap.duration > 120,
+                                  (snap.duration - snap.currentTime) <= max(90, state.activeSkipPolicy?.skipOutroSeconds ?? 0),
+                                  snap.currentTime > 30 {
+                            Button {
+                                state.playNextEpisode()
+                            } label: {
+                                Label("下一集：\(nextEp.codeLabel)", systemImage: "forward.end.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundStyle(ZReelTheme.void)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.cyan, in: Capsule())
+                                    .shadow(color: .black.opacity(0.5), radius: 10)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 6)
+                }
+
                 // Floating Cockpit HUD
                 floatingCockpit(canvasWidth: canvasWidth)
                     .padding(.horizontal, canvasWidth < 720 ? 10 : 18)
@@ -781,6 +832,53 @@ struct TheaterSpaceView: View {
                 .buttonStyle(.plain)
                 .help("逐帧前进（单帧步进）")
 
+                if !state.activeEpisodeList.isEmpty {
+                    HStack(spacing: 3) {
+                        Button { state.playPreviousEpisode() } label: {
+                            Image(systemName: "backward.end.fill")
+                                .font(.system(size: 10.5))
+                                .frame(width: 24, height: 28)
+                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                .foregroundStyle(state.previousEpisodeInActiveList != nil ? ZReelTheme.textPrimary : ZReelTheme.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.previousEpisodeInActiveList == nil)
+                        .help(state.previousEpisodeInActiveList.map { "上一集：\($0.codeLabel)" } ?? "已是第一集")
+
+                        Button {
+                            selectedPopoverSeason = state.activeEpisode?.seasonNumber
+                            showingEpisodesPopover.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "list.bullet.rectangle.portrait")
+                                    .font(.system(size: 10.5))
+                                Text(state.activeEpisode?.codeLabel ?? "选集")
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                            .background(showingEpisodesPopover ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(showingEpisodesPopover ? ZReelTheme.tungsten : ZReelTheme.textPrimary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开分季选集浮层（共 \(state.activeEpisodeList.count) 集）")
+                        .popover(isPresented: $showingEpisodesPopover) {
+                            episodesPopoverContent
+                        }
+
+                        Button { state.playNextEpisode() } label: {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 10.5))
+                                .frame(width: 24, height: 28)
+                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                                .foregroundStyle(state.nextEpisodeInActiveList != nil ? ZReelTheme.textPrimary : ZReelTheme.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(state.nextEpisodeInActiveList == nil)
+                        .help(state.nextEpisodeInActiveList.map { "下一集：\($0.codeLabel)" } ?? "已是最后一集")
+                    }
+                }
+
                 HStack(spacing: 5) {
                     Button { state.toggleMute() } label: {
                         Image(systemName: state.volumePercent <= 0.1 ? "speaker.slash.fill" : (state.volumePercent > 100 ? "speaker.wave.3.fill" : "speaker.wave.2.fill"))
@@ -950,6 +1048,84 @@ struct TheaterSpaceView: View {
         .padding(14)
         .background(ZReelTheme.surface.opacity(0.88), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+    }
+
+    private var episodesPopoverContent: some View {
+        let grouped = EpisodeOrderingService.groupBySeason(state.activeEpisodeList)
+        let curSeason = selectedPopoverSeason ?? state.activeEpisode?.seasonNumber ?? grouped.first?.season ?? 1
+        let eps = grouped.first(where: { $0.season == curSeason })?.episodes ?? state.activeEpisodeList
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("分季选集（共 \(grouped.count) 季 · \(state.activeEpisodeList.count) 集）", systemImage: "tv.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(ZReelTheme.tungsten)
+                Spacer()
+                Toggle("自动连播", isOn: $state.autoPlayNextEpisode)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.caption2)
+            }
+
+            if grouped.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(grouped, id: \.season) { g in
+                            let sel = g.season == curSeason
+                            Button("第 \(g.season) 季 (\(g.episodes.count))") {
+                                selectedPopoverSeason = g.season
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: sel ? .bold : .medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(sel ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.05), in: Capsule())
+                            .foregroundStyle(sel ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                        }
+                    }
+                }
+            }
+
+            Divider().overlay(ZReelTheme.hairline)
+
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(eps) { ep in
+                        let isCur = state.activeEpisode?.id == ep.id
+                        Button {
+                            showingEpisodesPopover = false
+                            state.playEpisode(ep)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(ep.codeLabel)
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(isCur ? ZReelTheme.tungsten : ZReelTheme.tungsten.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                                    .foregroundStyle(isCur ? ZReelTheme.void : ZReelTheme.tungsten)
+                                Text(ep.title)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ZReelTheme.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if isCur {
+                                    Image(systemName: "waveform")
+                                        .font(.caption)
+                                        .foregroundStyle(ZReelTheme.tungsten)
+                                }
+                            }
+                            .padding(7)
+                            .background(isCur ? ZReelTheme.tungsten.opacity(0.14) : Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+        }
+        .padding(14)
+        .frame(width: 340)
+        .background(ZReelTheme.surface)
     }
 
     private func sourceSwitchPopoverContent(media: MediaItem) -> some View {

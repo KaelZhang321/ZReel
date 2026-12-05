@@ -499,18 +499,67 @@ extension AppState {
 
     // MARK: - P2: Zero-Key Trending Discover (Douban + Bangumi)
 
-    func loadTrending(category: TrendingCategory? = nil, forceRefresh: Bool = false) async {
+    func loadTrending(category: TrendingCategory? = nil, tag: String? = nil, forceRefresh: Bool = false) async {
         let target = category ?? trendingCategory
+        if category != nil && category != trendingCategory && tag == nil {
+            trendingDoubanTag = "热门"
+        }
+        let targetTag = tag ?? trendingDoubanTag
         trendingCategory = target
+        trendingDoubanTag = targetTag
         isLoadingTrending = true
         trendingErrorMessage = nil
         defer { isLoadingTrending = false }
         do {
-            let cards = try await TrendingDiscoverService.shared.fetchTrending(category: target, forceRefresh: forceRefresh)
+            let cards = try await TrendingDiscoverService.shared.fetchTrending(
+                category: target,
+                tag: targetTag,
+                forceRefresh: forceRefresh
+            )
             self.trendingCards = cards
         } catch {
             self.trendingErrorMessage = error.localizedDescription
             showToast("加载热播榜单失败：\(error.localizedDescription)")
+        }
+    }
+
+    func addTrendingCardToWanted(_ card: TrendingMediaCard) async {
+        guard let database else { return }
+        if let existing = mediaItems.first(where: { $0.title.caseInsensitiveCompare(card.title) == .orderedSame }) {
+            selectedMediaId = existing.id
+            setWatchStatus(.wanted, for: existing)
+            showToast("《\(existing.title)》已在片库中，已标记为「想看」")
+            return
+        }
+        let doubanId = card.id.hasPrefix("douban-") ? String(card.id.dropFirst("douban-".count)) : nil
+        let mediaId = card.id
+        var ratings: [ExternalRating] = []
+        if let score = card.score, score > 0, card.id.hasPrefix("douban-") {
+            ratings.append(ExternalRating(mediaId: mediaId, source: .douban, score: score, voteCount: 0))
+        }
+        let item = MediaItem(
+            id: mediaId,
+            frameCode: String(format: "%02dW", mediaItems.count + 1),
+            mediaType: card.mediaType,
+            title: card.title,
+            originalTitle: card.originalTitle,
+            releaseYear: card.year ?? Calendar.current.component(.year, from: Date()),
+            runtimeMinutes: card.mediaType == .tv ? 50 : 120,
+            overview: card.summary,
+            posterURL: card.posterURL,
+            doubanId: doubanId,
+            matchConfidence: 90,
+            ratings: ratings,
+            activity: UserActivity(mediaId: mediaId, isFavorite: false, watchStatus: .wanted)
+        )
+        do {
+            try database.upsertMediaItem(item)
+            reloadLibrary()
+            selectedMediaId = item.id
+            showToast("已加入放映室「想看」：《\(item.title)》")
+            Task { _ = await enrichMetadataMultiEngine(for: item, silent: true) }
+        } catch {
+            showToast("加入想看失败：\(error.localizedDescription)")
         }
     }
 

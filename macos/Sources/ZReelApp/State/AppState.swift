@@ -63,6 +63,19 @@ enum LibrarySortOrder: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct WatchedCloud115Folder: Identifiable, Codable, Hashable, Sendable {
+    var id: String { cid }
+    let cid: String
+    let name: String
+    var lastScannedAt: String
+
+    init(cid: String, name: String, lastScannedAt: String = ISO8601DateFormatter().string(from: Date())) {
+        self.cid = cid
+        self.name = name
+        self.lastScannedAt = lastScannedAt
+    }
+}
+
 struct PendingMagnetIMDbConfirmation: Identifiable {
     let id = UUID()
     let magnetURI: String
@@ -112,6 +125,7 @@ final class AppState {
     // Library Data, Collections & Async Disk Availability
     var mediaItems: [MediaItem] = []
     var selectedMediaId: String?
+    var librarySearchQuery: String = ""
     var watchedDirectories: [WatchedDirectory] = []
     var collections: [MediaCollection] = []
     var selectedCollectionId: String?
@@ -142,6 +156,7 @@ final class AppState {
 
     // P2: Zero-Key Trending Discover & IPTV Live + XMLTV EPG
     var trendingCategory: TrendingCategory = .doubanMovies
+    var trendingDoubanTag: String = "热门"
     var trendingCards: [TrendingMediaCard] = []
     var isLoadingTrending: Bool = false
     var trendingErrorMessage: String?
@@ -230,6 +245,19 @@ final class AppState {
     var isScanning115Folder: Bool = false
     var cloud115ScanStatusText: String = ""
     var cloud115ScanTask: Task<Void, Never>?
+    var watchedCloud115Folders: [WatchedCloud115Folder] = {
+        guard let data = UserDefaults.standard.data(forKey: "zreel.watchedCloud115Folders"),
+              let list = try? JSONDecoder().decode([WatchedCloud115Folder].self, from: data) else {
+            return []
+        }
+        return list
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(watchedCloud115Folders) {
+                UserDefaults.standard.set(data, forKey: "zreel.watchedCloud115Folders")
+            }
+        }
+    }
     var activeCloud115StreamURL: URL?
 
     // Secure Keychain-Backed Secrets & Preferences
@@ -354,6 +382,16 @@ final class AppState {
             base = base.filter {
                 $0.director.localizedCaseInsensitiveContains(person)
                     || $0.cast.contains(where: { $0.localizedCaseInsensitiveContains(person) })
+            }
+        }
+        let searchNeedle = librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !searchNeedle.isEmpty {
+            base = base.filter {
+                $0.title.localizedCaseInsensitiveContains(searchNeedle)
+                    || $0.originalTitle.localizedCaseInsensitiveContains(searchNeedle)
+                    || $0.director.localizedCaseInsensitiveContains(searchNeedle)
+                    || $0.cast.contains(where: { $0.localizedCaseInsensitiveContains(searchNeedle) })
+                    || String($0.releaseYear).contains(searchNeedle)
             }
         }
         switch librarySortOrder {

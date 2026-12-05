@@ -411,6 +411,30 @@ extension AppState {
 
     // MARK: - P1: Seamless Source Switch, Skip Policy, Offline MP4 Archive & Watch History
 
+    var previousEpisodeInActiveList: Episode? {
+        guard let current = activeEpisode, !activeEpisodeList.isEmpty else { return nil }
+        let sorted = EpisodeOrderingService.sortEpisodes(activeEpisodeList)
+        guard let idx = sorted.firstIndex(where: { $0.id == current.id }), idx > 0 else { return nil }
+        return sorted[idx - 1]
+    }
+
+    var nextEpisodeInActiveList: Episode? {
+        guard let current = activeEpisode, !activeEpisodeList.isEmpty else { return nil }
+        return EpisodeOrderingService.nextEpisode(after: current, in: activeEpisodeList)
+    }
+
+    func playPreviousEpisode() {
+        guard let prev = previousEpisodeInActiveList else { return }
+        showToast("上一集：\(prev.codeLabel)")
+        playEpisode(prev)
+    }
+
+    func playNextEpisode() {
+        guard let next = nextEpisodeInActiveList else { return }
+        showToast("下一集：\(next.codeLabel)")
+        playEpisode(next)
+    }
+
     func switchTheaterSource(to source: MediaSource) {
         guard let media = activePlayingMedia else { return }
         let preservedTime = playerSnapshot.currentTime

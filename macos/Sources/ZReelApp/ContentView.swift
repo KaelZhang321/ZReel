@@ -188,9 +188,11 @@ struct ContentView: View {
     }
 
     private func topCommandBar(windowWidth: CGFloat) -> some View {
-        let showFullOmni = windowWidth >= 1060
-        let showEngineLabel = windowWidth >= 940
-        return HStack(spacing: 10) {
+        let showFullOmni = windowWidth >= 1220
+        let showEngineLabel = windowWidth >= 1120
+        let showAllSpaceLabels = windowWidth >= 1020
+        let showHistoryLabel = windowWidth >= 980
+        return HStack(spacing: windowWidth >= 1040 ? 10 : 6) {
             // Leave breathing room for macOS window traffic lights
             Spacer().frame(width: 64)
 
@@ -203,7 +205,7 @@ struct ContentView: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(ZReelTheme.void)
                     )
-                if windowWidth >= 900 {
+                if windowWidth >= 980 {
                     Text("ZREEL")
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
                         .tracking(1.6)
@@ -212,36 +214,39 @@ struct ContentView: View {
             }
             .fixedSize()
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
-            // 3-Mode Spatial Switcher
+            // 5-Mode Spatial Switcher (responsive on narrow windows)
             HStack(spacing: 2) {
                 ForEach(SpatialMode.allCases) { mode in
                     let isActive = state.activeSpace == mode
                     Button {
                         state.activeSpace = mode
                     } label: {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Image(systemName: mode.systemImage)
                                 .font(.system(size: 11, weight: .semibold))
-                            Text(mode.rawValue)
-                                .font(.system(size: 12, weight: .medium))
+                            if showAllSpaceLabels || isActive {
+                                Text(mode.rawValue)
+                                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                            }
                             if mode == .browser && !state.sniffedMagnets.isEmpty {
                                 Text("\(state.sniffedMagnets.count)")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 5)
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 4.5)
                                     .padding(.vertical, 1)
                                     .background(ZReelTheme.doubanGreen.opacity(0.22), in: Capsule())
                                     .foregroundStyle(ZReelTheme.doubanGreen)
                             }
                         }
-                        .padding(.horizontal, windowWidth >= 1060 ? 11 : 8)
+                        .padding(.horizontal, windowWidth >= 1100 ? 11 : 8)
                         .padding(.vertical, 6)
                         .background(isActive ? ZReelTheme.tungsten.opacity(0.18) : .clear, in: Capsule())
                         .overlay(Capsule().stroke(isActive ? ZReelTheme.tungsten.opacity(0.42) : .clear, lineWidth: 1))
                         .foregroundStyle(isActive ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
                     }
                     .buttonStyle(.plain)
+                    .help(mode.rawValue)
                 }
             }
             .padding(3)
@@ -250,7 +255,7 @@ struct ContentView: View {
             .fixedSize()
             .layoutPriority(2)
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
             // Omni-Magnet Pill trigger
             Button {
@@ -301,8 +306,10 @@ struct ContentView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.system(size: 11))
-                    Text("历史")
-                        .font(.system(size: 10.5, weight: .semibold))
+                    if showHistoryLabel {
+                        Text("历史")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
                     if !state.watchHistory.isEmpty {
                         Text("\(state.watchHistory.count)")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))

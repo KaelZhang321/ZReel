@@ -17,47 +17,77 @@ struct DiscoverWorkspaceView: View {
         }
     }
 
+    private var currentDoubanTags: [String] {
+        switch state.trendingCategory {
+        case .doubanMovies: return TrendingDiscoverService.doubanMovieTags
+        case .doubanTV: return TrendingDiscoverService.doubanTVTags
+        case .bangumiToday: return []
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    ForEach(TrendingCategory.allCases) { cat in
-                        let active = state.trendingCategory == cat
-                        Button {
-                            Task { await state.loadTrending(category: cat) }
-                        } label: {
-                            Label(cat.rawValue, systemImage: cat.systemImage)
-                                .font(.system(size: 11.5, weight: active ? .bold : .medium))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(active ? ZReelTheme.tungsten.opacity(0.2) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? ZReelTheme.tungsten.opacity(0.5) : ZReelTheme.hairline, lineWidth: 1))
-                                .foregroundStyle(active ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Spacer()
-
-                TextField("筛选当前榜单...", text: $filterText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5))
-                    .frame(width: 180)
-
-                Button {
-                    Task { await state.loadTrending(forceRefresh: true) }
-                } label: {
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
                     HStack(spacing: 4) {
-                        if state.isLoadingTrending { ProgressView().controlSize(.mini) }
-                        Image(systemName: "arrow.clockwise")
-                        Text("刷新")
+                        ForEach(TrendingCategory.allCases) { cat in
+                            let active = state.trendingCategory == cat
+                            Button {
+                                Task { await state.loadTrending(category: cat) }
+                            } label: {
+                                Label(cat.rawValue, systemImage: cat.systemImage)
+                                    .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(active ? ZReelTheme.tungsten.opacity(0.2) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? ZReelTheme.tungsten.opacity(0.5) : ZReelTheme.hairline, lineWidth: 1))
+                                    .foregroundStyle(active ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .font(.system(size: 11, weight: .semibold))
+
+                    Spacer()
+
+                    TextField("筛选当前榜单...", text: $filterText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5))
+                        .frame(width: 180)
+
+                    Button {
+                        Task { await state.loadTrending(forceRefresh: true) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if state.isLoadingTrending { ProgressView().controlSize(.mini) }
+                            Image(systemName: "arrow.clockwise")
+                            Text("刷新")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(state.isLoadingTrending)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(state.isLoadingTrending)
+
+                if !currentDoubanTags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(currentDoubanTags, id: \.self) { tag in
+                                let active = state.trendingDoubanTag == tag
+                                Button(tag) {
+                                    Task { await state.loadTrending(tag: tag) }
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(active ? ZReelTheme.doubanGreen.opacity(0.2) : Color.white.opacity(0.05), in: Capsule())
+                                .overlay(Capsule().stroke(active ? ZReelTheme.doubanGreen.opacity(0.55) : ZReelTheme.hairline, lineWidth: 1))
+                                .foregroundStyle(active ? ZReelTheme.doubanGreen : ZReelTheme.textSecondary)
+                            }
+                        }
+                    }
+                }
             }
             .padding(14)
             .background(ZReelTheme.surface)
@@ -156,7 +186,7 @@ struct DiscoverWorkspaceView: View {
                 Button {
                     state.searchTrendingInAggregator(card)
                 } label: {
-                    Label("全网搜片源", systemImage: "magnifyingglass")
+                    Label("搜片源", systemImage: "magnifyingglass")
                         .font(.system(size: 10.5, weight: .bold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
@@ -165,6 +195,19 @@ struct DiscoverWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .help("一键切换至聚合源搜索《\(card.title)》")
+
+                Button {
+                    Task { await state.addTrendingCardToWanted(card) }
+                } label: {
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 10.5))
+                        .frame(width: 28, height: 24)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                        .foregroundStyle(ZReelTheme.doubanGreen)
+                }
+                .buttonStyle(.plain)
+                .help("将《\(card.title)》加入放映室「想看」片单（自动补全详情与封面）")
             }
         }
         .padding(9)

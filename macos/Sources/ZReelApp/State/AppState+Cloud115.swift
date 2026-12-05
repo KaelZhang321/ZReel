@@ -485,6 +485,33 @@ extension AppState {
         showToast("已取消 115 目录扫描")
     }
 
+    func removeWatchedCloud115Folder(cid: String) {
+        watchedCloud115Folders.removeAll { $0.cid == cid }
+    }
+
+    func refreshAllWatchedCloud115Folders() async {
+        guard hasCloud115Configured else {
+            showToast("请先配置 115 Cookie")
+            return
+        }
+        guard !watchedCloud115Folders.isEmpty else {
+            showToast("暂无已监听的 115 目录，请先在 115 面板扫描至少一个文件夹")
+            return
+        }
+        guard !isScanning115Folder else { return }
+        let folders = watchedCloud115Folders
+        for folder in folders {
+            await performScanCloud115Folder(cid: folder.cid, folderName: folder.name)
+        }
+    }
+
+    private func recordWatchedCloud115Folder(cid: String, name: String) {
+        let now = ISO8601DateFormatter().string(from: Date())
+        let entry = WatchedCloud115Folder(cid: cid, name: name.isEmpty ? "目录 \(cid)" : name, lastScannedAt: now)
+        watchedCloud115Folders.removeAll { $0.cid == cid }
+        watchedCloud115Folders.insert(entry, at: 0)
+    }
+
     private func performScanCloud115Folder(cid: String, folderName: String) async {
         guard let database else { return }
         isScanning115Folder = true
@@ -655,6 +682,7 @@ extension AppState {
             }
 
             reloadLibrary()
+            recordWatchedCloud115Folder(cid: cid, name: folderName)
             var parts: [String] = []
             if tvCount > 0 { parts.append("\(tvCount) 部剧集（共 \(totalEpisodeCount) 集）") }
             if movieCount > 0 { parts.append("\(movieCount) 部电影") }

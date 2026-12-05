@@ -20,19 +20,28 @@ public enum TrendingCategory: String, CaseIterable, Identifiable, Sendable {
 public actor TrendingDiscoverService {
     public static let shared = TrendingDiscoverService()
 
+    public static let doubanMovieTags: [String] = ["热门", "最新", "豆瓣高分", "欧美", "华语", "日本", "韩国", "科幻", "动画"]
+    public static let doubanTVTags: [String] = ["热门", "美剧", "英剧", "韩剧", "日剧", "国产剧", "港剧", "日本动画", "纪录片"]
+
     private struct CacheEntry {
         let fetchedAt: Date
         let cards: [TrendingMediaCard]
     }
 
-    private var cache: [TrendingCategory: CacheEntry] = [:]
+    private var cache: [String: CacheEntry] = [:]
     private let ttlSeconds: TimeInterval = 15 * 60
 
     public init() {}
 
-    public func fetchTrending(category: TrendingCategory, forceRefresh: Bool = false) async throws -> [TrendingMediaCard] {
+    public func fetchTrending(
+        category: TrendingCategory,
+        tag: String = "热门",
+        forceRefresh: Bool = false
+    ) async throws -> [TrendingMediaCard] {
+        let effectiveTag = tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "热门" : tag
+        let cacheKey = "\(category.rawValue)|\(effectiveTag)"
         if !forceRefresh,
-           let cached = cache[category],
+           let cached = cache[cacheKey],
            Date().timeIntervalSince(cached.fetchedAt) < ttlSeconds,
            !cached.cards.isEmpty {
             return cached.cards
@@ -41,19 +50,20 @@ public actor TrendingDiscoverService {
         let cards: [TrendingMediaCard]
         switch category {
         case .doubanMovies:
-            cards = try await fetchDoubanSubjects(type: "movie", mediaType: .movie)
+            cards = try await fetchDoubanSubjects(type: "movie", tag: effectiveTag, mediaType: .movie)
         case .doubanTV:
-            cards = try await fetchDoubanSubjects(type: "tv", mediaType: .tv)
+            cards = try await fetchDoubanSubjects(type: "tv", tag: effectiveTag, mediaType: .tv)
         case .bangumiToday:
             cards = try await fetchBangumiCalendar()
         }
 
-        cache[category] = CacheEntry(fetchedAt: Date(), cards: cards)
+        cache[cacheKey] = CacheEntry(fetchedAt: Date(), cards: cards)
         return cards
     }
 
-    private func fetchDoubanSubjects(type: String, mediaType: MediaType) async throws -> [TrendingMediaCard] {
-        let urlStr = "https://movie.douban.com/j/search_subjects?type=\(type)&tag=%E7%83%AD%E9%97%A8&sort=recommend&page_limit=24&page_start=0"
+    private func fetchDoubanSubjects(type: String, tag: String, mediaType: MediaType) async throws -> [TrendingMediaCard] {
+        let encodedTag = tag.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "%E7%83%AD%E9%97%A8"
+        let urlStr = "https://movie.douban.com/j/search_subjects?type=\(type)&tag=\(encodedTag)&sort=recommend&page_limit=24&page_start=0"
         guard let url = URL(string: urlStr) else { return [] }
         var req = URLRequest(url: url)
         req.timeoutInterval = 10.0

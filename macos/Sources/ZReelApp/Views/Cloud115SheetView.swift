@@ -348,6 +348,53 @@ struct Cloud115SheetView: View {
             }
             .padding(.horizontal, 16)
 
+            if state.hasCloud115Configured && !state.watchedCloud115Folders.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.cyan)
+                    Text("已监听目录:")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(state.watchedCloud115Folders) { folder in
+                                HStack(spacing: 4) {
+                                    Button(folder.name) {
+                                        state.scanCloud115Folder(cid: folder.cid, folderName: folder.name)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(Color.cyan)
+                                    .disabled(state.isScanning115Folder)
+                                    .help("点击增量刷新 115 目录「\(folder.name)」")
+
+                                    Button {
+                                        state.removeWatchedCloud115Folder(cid: folder.cid)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(ZReelTheme.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.cyan.opacity(0.1), in: Capsule())
+                                .overlay(Capsule().stroke(Color.cyan.opacity(0.32), lineWidth: 1))
+                            }
+                        }
+                    }
+                    Button("全部同步") {
+                        Task { await state.refreshAllWatchedCloud115Folders() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(state.isScanning115Folder)
+                }
+                .padding(.horizontal, 16)
+            }
+
             if state.isScanning115Folder {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.mini).tint(Color.cyan)
