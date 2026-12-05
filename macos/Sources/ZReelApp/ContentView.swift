@@ -84,6 +84,12 @@ struct ContentView: View {
         .sheet(isPresented: $state.showingSettings) {
             SettingsSheetView(state: state)
         }
+        .sheet(isPresented: $state.showingAddMagnetSheet) {
+            AddMagnetSheetView(state: state)
+        }
+        .sheet(isPresented: $state.showingTransfersSheet) {
+            TransfersSheetView(state: state)
+        }
         .sheet(item: $state.rematchTargetMedia) { media in
             RematchSheetView(state: state, media: media)
         }
@@ -241,6 +247,26 @@ struct ContentView: View {
                 .help("立即锁定 ZReel")
             }
 
+            Button {
+                state.showingTransfersSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 11))
+                    if !state.activeTorrents.isEmpty {
+                        Text("\(state.activeTorrents.count)")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.05), in: Capsule())
+                .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
+                .foregroundStyle(state.activeTorrents.isEmpty ? ZReelTheme.textSecondary : ZReelTheme.doubanGreen)
+            }
+            .buttonStyle(.plain)
+            .help("传输队列与缓存管理")
+
             // Sidecar pulse chip (click to open console/settings)
             Button {
                 state.showingSettings = true
@@ -387,31 +413,52 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let expandedMagnet = MediaFilenameParser.expandBareInfoHashIfNeeded(state.omniQuery) {
                         let parsed = MediaFilenameParser.parse(expandedMagnet)
-                        Button {
-                            state.showingOmniCommand = false
-                            state.playMagnetURI(expandedMagnet)
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("立即边下边播：\(parsed.cleanTitle)")
-                                        .font(.system(size: 13, weight: .semibold))
+                        VStack(spacing: 6) {
+                            Button {
+                                state.showingOmniCommand = false
+                                Task { await state.ingestMagnetToLibrary(expandedMagnet, autoPlay: false) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("解析并自动匹配 IMDb 入库：\(parsed.cleanTitle)")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(ZReelTheme.tungsten)
+                                        Text("\(parsed.resolution) · \(parsed.dynamicRange) · \(parsed.videoCodec)\(parsed.releaseYear.map { " · \($0)" } ?? "")")
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(ZReelTheme.textSecondary)
+                                    }
+                                    Spacer()
+                                    Text("IMDb 补全入库 ↵")
+                                        .font(.caption2.monospaced())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(ZReelTheme.tungsten.opacity(0.2), in: Capsule())
                                         .foregroundStyle(ZReelTheme.tungsten)
-                                    Text("\(parsed.resolution) · \(parsed.dynamicRange) · \(parsed.videoCodec)")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(ZReelTheme.textSecondary)
                                 }
-                                Spacer()
-                                Text("回车秒播 ↵")
-                                    .font(.caption2.monospaced())
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(ZReelTheme.tungsten.opacity(0.2), in: Capsule())
-                                    .foregroundStyle(ZReelTheme.tungsten)
+                                .padding(10)
+                                .background(ZReelTheme.tungsten.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
                             }
-                            .padding(10)
-                            .background(ZReelTheme.tungsten.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
+                            .buttonStyle(.plain)
+
+                            Button {
+                                state.showingOmniCommand = false
+                                Task { await state.ingestMagnetToLibrary(expandedMagnet, autoPlay: true) }
+                            } label: {
+                                HStack {
+                                    Text("入库并立即边下边播")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(ZReelTheme.doubanGreen)
+                                    Spacer()
+                                    Text("▶ 立即起播")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(ZReelTheme.doubanGreen)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(ZReelTheme.doubanGreen.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     } else {
                         let filtered = state.mediaItems.filter {
                             state.omniQuery.isEmpty
@@ -545,7 +592,8 @@ struct ContentView: View {
         guard !q.isEmpty else { return }
         if let magnet = MediaFilenameParser.expandBareInfoHashIfNeeded(q) {
             state.showingOmniCommand = false
-            state.playMagnetURI(magnet)
+            state.omniQuery = ""
+            Task { await state.ingestMagnetToLibrary(magnet, autoPlay: false) }
         } else if q.lowercased().hasPrefix("http://") || q.lowercased().hasPrefix("https://") {
             state.browserURLString = q
             state.activeSpace = .browser

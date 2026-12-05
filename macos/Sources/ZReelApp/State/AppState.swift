@@ -47,6 +47,16 @@ enum BrowserSubMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum LibrarySortOrder: String, CaseIterable, Identifiable {
+    case recent = "最近入库"
+    case imdbScore = "IMDb 评分"
+    case doubanScore = "豆瓣评分"
+    case releaseYear = "上映年份"
+    case title = "片名 A-Z"
+
+    var id: String { rawValue }
+}
+
 /// Core observable application state. Domain operations are cleanly split across:
 /// - `AppState+Playback.swift` (Playback, Episodes, VLC controls, Subtitles, DLNA Cast, Cache)
 /// - `AppState+Library.swift` (TMDB/IMDb/Douban/OMDb, Scanner, Rematch, Cloud Sync, NFO)
@@ -58,11 +68,16 @@ final class AppState {
     var activeSpace: SpatialMode = .library
     var libraryViewStyle: LibraryViewStyle = .lightTable
     var libraryFilter: LibraryFilter = .all
+    var librarySortOrder: LibrarySortOrder = .recent
     var browserSubMode: BrowserSubMode = .webBrowser
     var showingOmniCommand: Bool = false
     var omniQuery: String = ""
     var showingSettings: Bool = false
+    var showingAddMagnetSheet: Bool = false
+    var showingTransfersSheet: Bool = false
     var rematchTargetMedia: MediaItem?
+    var isIngestingMagnet: Bool = false
+    var ingestStatusMessage: String = ""
 
     // Touch ID / System Password Privacy Lock & Legal Compliance
     var appLockEnabled: Bool = UserDefaults.standard.bool(forKey: "zreel.appLockEnabled") {
@@ -261,6 +276,18 @@ final class AppState {
                     || $0.cast.contains(where: { $0.localizedCaseInsensitiveContains(person) })
             }
         }
+        switch librarySortOrder {
+        case .recent:
+            break
+        case .imdbScore:
+            base.sort { ($0.imdbRating?.score ?? 0) > ($1.imdbRating?.score ?? 0) }
+        case .doubanScore:
+            base.sort { ($0.doubanRating?.score ?? 0) > ($1.doubanRating?.score ?? 0) }
+        case .releaseYear:
+            base.sort { $0.releaseYear > $1.releaseYear }
+        case .title:
+            base.sort { $0.title.localizedCompare($1.title) == .orderedAscending }
+        }
         return base
     }
 
@@ -298,7 +325,6 @@ final class AppState {
         let dbPath = appSupport.appendingPathComponent("ZReel/library.sqlite").path
         do {
             let db = try LibraryDatabase(path: dbPath)
-            try db.seedDemoLibraryIfEmpty()
             self.database = db
             reloadLibrary()
             self.imdbOfflineCount = (try? db.imdbOfflineRatingsCount()) ?? 0

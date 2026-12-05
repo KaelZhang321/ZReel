@@ -115,8 +115,14 @@ struct TheaterInspectorView: View {
             Text("饱和度 (\(Int(state.videoTransform.saturation * 100))%)").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
             Slider(value: $state.videoTransform.saturation, in: 0.4...1.8).tint(ZReelTheme.tungsten)
 
+            Text("色调 Hue (\(Int(state.videoTransform.hueDegrees))°)").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
+            Slider(value: $state.videoTransform.hueDegrees, in: -180...180, step: 5).tint(ZReelTheme.tungsten)
+
             Text("伽马 Gamma (\(String(format: "%.2f", state.videoTransform.gamma)))").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
             Slider(value: $state.videoTransform.gamma, in: 0.5...2.0).tint(ZReelTheme.tungsten)
+
+            Text("画面裁剪缩放 (\(Int(state.videoTransform.cropScale * 100))%)").font(.caption).foregroundStyle(ZReelTheme.textSecondary)
+            Slider(value: $state.videoTransform.cropScale, in: 1.0...1.8, step: 0.05).tint(ZReelTheme.tungsten)
 
             Button("重置全部画面参数") {
                 state.videoTransform = VideoTransformState()
@@ -184,6 +190,34 @@ struct TheaterInspectorView: View {
             ))
             .toggleStyle(.switch)
             .font(.caption)
+
+            HStack {
+                Text("音频延迟 DSP：\(String(format: "+%.2fs", state.audioEQ.audioDelaySeconds))")
+                    .font(.caption)
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                Spacer()
+                if state.audioEQ.audioDelaySeconds > 0 {
+                    Button("归零") {
+                        state.audioEQ.audioDelaySeconds = 0
+                        state.applyAudioEQChange()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption2)
+                    .foregroundStyle(ZReelTheme.tungsten)
+                }
+            }
+            Slider(
+                value: Binding(
+                    get: { state.audioEQ.audioDelaySeconds },
+                    set: { newVal in
+                        state.audioEQ.audioDelaySeconds = newVal
+                        state.applyAudioEQChange()
+                    }
+                ),
+                in: 0...5.0,
+                step: 0.05
+            )
+            .tint(ZReelTheme.tungsten)
 
             Divider().overlay(ZReelTheme.hairline)
 

@@ -195,6 +195,16 @@ public final class LibraryDatabase: @unchecked Sendable {
             domain TEXT PRIMARY KEY
         );
 
+        CREATE TABLE IF NOT EXISTS playback_progress (
+            source_id TEXT PRIMARY KEY,
+            media_id TEXT NOT NULL,
+            position_seconds REAL NOT NULL DEFAULT 0,
+            duration_seconds REAL NOT NULL DEFAULT 0,
+            audio_track_id TEXT,
+            subtitle_track_id TEXT,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_media_sources_media ON media_sources(media_id);
         CREATE INDEX IF NOT EXISTS idx_external_ratings_media ON external_ratings(media_id);
         CREATE INDEX IF NOT EXISTS idx_collection_items_col ON collection_items(collection_id);
@@ -219,8 +229,8 @@ public final class LibraryDatabase: @unchecked Sendable {
             try? exec("ALTER TABLE media_items ADD COLUMN backdrop_url TEXT;")
             try? exec("ALTER TABLE media_items ADD COLUMN match_confidence INTEGER NOT NULL DEFAULT 100;")
         }
-        if currentVersion < 4 {
-            try exec("PRAGMA user_version = 4;")
+        if currentVersion < 5 {
+            try exec("PRAGMA user_version = 5;")
         }
     }
 

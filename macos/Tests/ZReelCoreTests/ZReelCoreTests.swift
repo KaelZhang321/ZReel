@@ -688,6 +688,115 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(expanded, "magnet:?xt=urn:btih:8a7f2c91e34a8a7f2c91e34a8a7f2c91e34a0001")
     }
 
+    func testIMDbLookupServiceParsesSuggestionJSONAndTitlePageJSONLD() throws {
+        let suggestionJSON = """
+        {
+          "d": [
+            {
+              "id": "tt15239678",
+              "l": "Dune: Part Two",
+              "qid": "movie",
+              "y": 2024,
+              "rank": 42,
+              "s": "Timothée Chalamet, Zendaya",
+              "i": { "imageUrl": "https://m.media-amazon.com/images/M/dune2.jpg" }
+            },
+            {
+              "id": "nm0000123",
+              "l": "Some Actor",
+              "qid": "name"
+            }
+          ]
+        }
+        """
+        let candidates = try IMDbLookupService.parseSuggestionResponse(
+            data: Data(suggestionJSON.utf8),
+            query: "Dune Part Two",
+            targetYear: 2024,
+            preferredType: .movie
+        )
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertEqual(candidates[0].id, "tt15239678")
+        XCTAssertEqual(candidates[0].starring, ["Timothée Chalamet", "Zendaya"])
+        XCTAssertGreaterThanOrEqual(candidates[0].confidenceScore, 85)
+
+        let html = """
+        <html><head>
+        <script type="application/ld+json">
+        {
+          "@type": "Movie",
+          "name": "Dune: Part Two",
+          "alternateName": "沙丘2",
+          "description": "Paul Atreides unites with the Fremen.",
+          "image": "https://m.media-amazon.com/images/M/dune2-hi.jpg",
+          "datePublished": "2024-03-01",
+          "duration": "PT2H46M",
+          "director": [{"@type": "Person", "name": "Denis Villeneuve"}],
+          "actor": [{"@type": "Person", "name": "Timothée Chalamet"}, {"@type": "Person", "name": "Zendaya"}],
+          "aggregateRating": {"ratingValue": 8.5, "ratingCount": 542000}
+        }
+        </script>
+        </head></html>
+        """
+        let fallback = IMDbEnrichedMetadata(
+            imdbId: "tt15239678", title: "Dune: Part Two", originalTitle: "Dune: Part Two",
+            mediaType: .movie, releaseYear: 2024, runtimeMinutes: 120, director: "",
+            cast: [], overview: "", posterURL: nil, ratingScore: nil, ratingVotes: 0, confidenceScore: 95
+        )
+        let enriched = try XCTUnwrap(IMDbLookupService.parseTitlePageJSONLD(html: html, fallback: fallback))
+        XCTAssertEqual(enriched.title, "沙丘2")
+        XCTAssertEqual(enriched.originalTitle, "Dune: Part Two")
+        XCTAssertEqual(enriched.runtimeMinutes, 166)
+        XCTAssertEqual(enriched.director, "Denis Villeneuve")
+        XCTAssertEqual(enriched.cast, ["Timothée Chalamet", "Zendaya"])
+        XCTAssertEqual(enriched.ratingScore, 8.5)
+        XCTAssertEqual(enriched.ratingVotes, 542000)
+    }
+
+    func testAudioDSPProcessorDelayRingBufferShiftsImpulse() {
+        let dsp = AudioDSPProcessor()
+        dsp.setSampleRate(10_000) // 10kHz -> 0.01s = 100 samples
+        dsp.update(bandsDB: Array(repeating: 0, count: 10), volumePercent: 100, nightMode: false, audioDelaySeconds: 0.01)
+
+        var buf = Array(repeating: Float(0), count: 200)
+        buf[0] = 1.0
+        buf.withUnsafeMutableBufferPointer { ptr in
+            dsp.processChannel(ptr.baseAddress!, count: 200, channelIndex: 0)
+        }
+        XCTAssertEqual(buf[0], 0.0, accuracy: 0.001)
+        XCTAssertEqual(buf[100], 1.0, accuracy: 0.001)
+    }
+
+    func testPerSourcePlaybackProgressPersistence() throws {
+        let db = try LibraryDatabase(path: ":memory:")
+        let p1 = SourcePlaybackProgress(
+            sourceId: "src-local-1",
+            mediaId: "movie-1",
+            positionSeconds: 1842.5,
+            durationSeconds: 7200,
+            audioTrackId: "1",
+            subtitleTrackId: "ext:chs.srt"
+        )
+        try db.upsertSourceProgress(p1)
+        let loaded = try XCTUnwrap(try db.fetchSourceProgress(sourceId: "src-local-1"))
+        XCTAssertEqual(loaded.positionSeconds, 1842.5, accuracy: 0.01)
+        XCTAssertEqual(loaded.audioTrackId, "1")
+        XCTAssertEqual(loaded.subtitleTrackId, "ext:chs.srt")
+    }
+
+    func testDynamicTrackerListParsing() {
+        let raw = """
+        udp://tracker.opentrackr.org:1337/announce
+
+        # comment
+        https://tracker.tamersunion.org:443/announce
+        invalid-line
+        """
+        let list = DynamicTrackerService.parseTrackerList(raw)
+        XCTAssertEqual(list.count, 2)
+        XCTAssertEqual(list[0], "udp://tracker.opentrackr.org:1337/announce")
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

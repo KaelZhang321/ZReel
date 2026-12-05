@@ -102,29 +102,45 @@ async fn main() -> anyhow::Result<()> {
     let resolved_cache = cache_dir.unwrap_or_else(default_cache_dir);
     std::fs::create_dir_all(&resolved_cache)?;
 
-    let mut opts = SessionOptions::default();
-    if disable_dht || anonymous_mode {
-        opts.dht = None;
-    }
-    if anonymous_mode {
-        opts.disable_local_service_discovery = true;
-    }
-    if let Some(proxy_url) = socks_proxy {
-        opts.connect = Some(ConnectionOptions {
-            proxy_url: Some(proxy_url),
-            ..Default::default()
-        });
-    }
-    if let Some(iface) = bind_device {
-        opts.bind_device_name = Some(iface);
-    }
-    opts.ratelimits = LimitsConfig {
-        download_bps: download_limit.and_then(NonZeroU32::new),
-        upload_bps: upload_limit.and_then(NonZeroU32::new),
+    let build_opts = |no_dht: bool, no_listen: bool| {
+        let mut opts = SessionOptions::default();
+        if no_dht || anonymous_mode {
+            opts.dht = None;
+        }
+        if no_listen {
+            opts.listen = None;
+        }
+        if anonymous_mode {
+            opts.disable_local_service_discovery = true;
+        }
+        if let Some(ref proxy_url) = socks_proxy {
+            opts.connect = Some(ConnectionOptions {
+                proxy_url: Some(proxy_url.clone()),
+                ..Default::default()
+            });
+        }
+        if let Some(ref iface) = bind_device {
+            opts.bind_device_name = Some(iface.clone());
+        }
+        opts.ratelimits = LimitsConfig {
+            download_bps: download_limit.and_then(NonZeroU32::new),
+            upload_bps: upload_limit.and_then(NonZeroU32::new),
+        };
+        opts.fastresume = true;
+        opts
     };
-    opts.fastresume = true;
 
-    let session = Session::new_with_opts(resolved_cache.clone(), opts).await?;
+    let session = match Session::new_with_opts(resolved_cache.clone(), build_opts(disable_dht, false)).await {
+        Ok(s) => s,
+        Err(first_err) if !disable_dht => {
+            warn!(
+                "Primary librqbit session bind failed ({}), retrying without persistent DHT/fixed listen port...",
+                first_err
+            );
+            Session::new_with_opts(resolved_cache.clone(), build_opts(true, true)).await?
+        }
+        Err(err) => return Err(err),
+    };
     let api = Api::new(session, None);
 
     let bind_addr = format!("127.0.0.1:{}", port);

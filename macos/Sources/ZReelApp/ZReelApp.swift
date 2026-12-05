@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ZReelCore
 
 @main
 struct ZReelApp: App {
@@ -10,6 +11,9 @@ struct ZReelApp: App {
             ContentView(state: state)
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 1120, minHeight: 700)
+                .onOpenURL { url in
+                    handleIncomingURL(url)
+                }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     state.shutdown()
                 }
@@ -17,10 +21,20 @@ struct ZReelApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandMenu("空间指挥舱") {
+                Button("添加磁力 · 自动匹配 IMDb 入库...") {
+                    state.showingAddMagnetSheet = true
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
                 Button("万象磁力胶囊") {
                     state.showingOmniCommand.toggle()
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                Button("传输与缓存管理") {
+                    state.showingTransfersSheet.toggle()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
 
                 Button("打开本地视频或 .torrent...") {
                     state.pickAndOpenLocalMedia()
@@ -45,6 +59,24 @@ struct ZReelApp: App {
                     .keyboardShortcut("2", modifiers: .command)
                 Button("影院剧场") { state.activeSpace = .theater }
                     .keyboardShortcut("3", modifiers: .command)
+            }
+        }
+    }
+
+    @MainActor
+    private func handleIncomingURL(_ url: URL) {
+        let scheme = url.scheme?.lowercased()
+        if scheme == "magnet" {
+            state.activeSpace = .library
+            Task {
+                await state.ingestMagnetToLibrary(url.absoluteString, autoPlay: false)
+            }
+        } else if url.isFileURL {
+            let ext = url.pathExtension.lowercased()
+            if ext == "torrent" {
+                state.openTorrentFile(url)
+            } else if LocalDirectoryScanner.videoExtensions.contains(ext) {
+                state.openLocalVideoFile(url)
             }
         }
     }

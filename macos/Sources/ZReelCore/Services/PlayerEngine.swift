@@ -47,7 +47,9 @@ public struct VideoTransformState: Equatable, Sendable {
     public var brightness: Double = 1.0
     public var contrast: Double = 1.0
     public var saturation: Double = 1.0
+    public var hueDegrees: Double = 0.0
     public var gamma: Double = 1.0
+    public var cropScale: Double = 1.0
     public var deinterlaceEnabled: Bool = false
 
     public init() {}
@@ -237,6 +239,9 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
     private let remuxBridge = FFmpegRemuxStreamBridge()
     private var currentEQ = AudioEqualizerState()
     private var activeRemuxed: Bool = false
+    private var activeRemuxSourceURL: URL?
+    private var activeRemuxHeaders: [String: String] = [:]
+    private var activeRemuxOffsetSeconds: Double = 0.0
 
     public override init() {
         super.init()
@@ -263,6 +268,9 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
     public func load(url: URL, headers: [String: String] = [:], suggestedFilename: String? = nil) {
         remuxBridge.stop()
         activeRemuxed = false
+        activeRemuxSourceURL = nil
+        activeRemuxHeaders = [:]
+        activeRemuxOffsetSeconds = 0.0
         currentURL = url
         externalSubtitleDoc = nil
         snapshot.errorMessage = nil
@@ -281,6 +289,8 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
             effectiveURL = remuxedURL
             effectiveHeaders = [:]
             activeRemuxed = true
+            activeRemuxSourceURL = url
+            activeRemuxHeaders = headers
             snapshot.hdrMode = "FFmpeg Remux · VideoToolbox"
         }
 
@@ -370,6 +380,25 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
 
     public func seek(to seconds: Double) {
         let clamped = max(0, seconds)
+        if activeRemuxed, let srcURL = activeRemuxSourceURL,
+           let remuxedURL = try? remuxBridge.startRemuxStream(
+               sourceURL: srcURL,
+               startTimeSeconds: clamped,
+               headers: activeRemuxHeaders
+           ) {
+            activeRemuxOffsetSeconds = clamped
+            let item = AVPlayerItem(asset: AVURLAsset(url: remuxedURL))
+            item.audioTimePitchAlgorithm = .timeDomain
+            avPlayer.replaceCurrentItem(with: item)
+            attachAudioDSPTap(for: item)
+            if snapshot.isPlaying {
+                avPlayer.playImmediately(atRate: Float(desiredRate))
+            }
+            snapshot.currentTime = clamped
+            updateSubtitleCue(at: clamped)
+            notify()
+            return
+        }
         let cm = CMTime(seconds: clamped, preferredTimescale: 600)
         avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         snapshot.currentTime = clamped
@@ -411,7 +440,8 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
         dspProcessor.update(
             bandsDB: currentEQ.bands,
             volumePercent: clamped > 100 ? clamped : 100,
-            nightMode: currentEQ.nightModeEnabled
+            nightMode: currentEQ.nightModeEnabled,
+            audioDelaySeconds: currentEQ.audioDelaySeconds
         )
         notify()
     }
@@ -421,7 +451,8 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
         dspProcessor.update(
             bandsDB: eq.bands,
             volumePercent: snapshot.volumePercent > 100 ? snapshot.volumePercent : 100,
-            nightMode: eq.nightModeEnabled
+            nightMode: eq.nightModeEnabled,
+            audioDelaySeconds: eq.audioDelaySeconds
         )
     }
 
@@ -591,12 +622,13 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
             guard let self else { return }
             let sec = time.seconds
             if sec.isFinite {
-                self.snapshot.currentTime = sec
+                let effectiveSec = self.activeRemuxed ? (self.activeRemuxOffsetSeconds + sec) : sec
+                self.snapshot.currentTime = effectiveSec
                 // Enforce A-B loop when active
                 if self.snapshot.abLoop.isActive,
                    let a = self.snapshot.abLoop.pointA,
                    let b = self.snapshot.abLoop.pointB,
-                   sec >= b {
+                   effectiveSec >= b {
                     self.seek(to: a)
                     return
                 }

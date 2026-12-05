@@ -571,6 +571,34 @@ public struct BrowserBookmark: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+public struct SourcePlaybackProgress: Hashable, Codable, Sendable {
+    public var sourceId: String
+    public var mediaId: String
+    public var positionSeconds: Double
+    public var durationSeconds: Double
+    public var audioTrackId: String?
+    public var subtitleTrackId: String?
+    public var updatedAt: String
+
+    public init(
+        sourceId: String,
+        mediaId: String,
+        positionSeconds: Double = 0,
+        durationSeconds: Double = 0,
+        audioTrackId: String? = nil,
+        subtitleTrackId: String? = nil,
+        updatedAt: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.sourceId = sourceId
+        self.mediaId = mediaId
+        self.positionSeconds = positionSeconds
+        self.durationSeconds = durationSeconds
+        self.audioTrackId = audioTrackId
+        self.subtitleTrackId = subtitleTrackId
+        self.updatedAt = updatedAt
+    }
+}
+
 public struct BrowserHistoryEntry: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var title: String

@@ -174,10 +174,16 @@ extension AppState {
     }
 
     func collectSniffedMagnet(_ sniffed: SniffedMagnet) {
+        if sniffed.uri.lowercased().hasPrefix("magnet:?") {
+            Task {
+                await ingestMagnetToLibrary(sniffed.uri, overrideDisplayName: sniffed.rawLabel, autoPlay: false)
+            }
+            return
+        }
         let id = "collected-\(sniffed.infoHash ?? UUID().uuidString)"
         let src = MediaSource(
             mediaId: id,
-            sourceType: sniffed.uri.lowercased().hasPrefix("magnet:?") ? .magnet : .torrent,
+            sourceType: .torrent,
             displayName: "嗅探片源 · \(sniffed.parsed.resolution)",
             uri: sniffed.uri,
             infoHash: sniffed.infoHash,
@@ -195,19 +201,16 @@ extension AppState {
             title: sniffed.parsed.cleanTitle,
             originalTitle: sniffed.rawLabel,
             releaseYear: sniffed.parsed.releaseYear ?? 2024,
-            overview: "通过 ZReel X 光磁力雷达嗅探入库。",
+            overview: "",
             matchConfidence: 70,
             sources: [src],
-            activity: UserActivity(mediaId: id, isFavorite: true, watchStatus: .wanted)
+            activity: UserActivity(mediaId: id, isFavorite: false, watchStatus: .wanted)
         )
         do {
             try database?.upsertMediaItem(item)
             reloadLibrary()
             selectedMediaId = item.id
-            showToast("已收藏入放映室：\(item.title)")
-            if !tmdbAPIKey.isEmpty {
-                Task { await scrapeTMDB(for: item, silent: false) }
-            }
+            Task { await enrichWithIMDb(for: item) }
         } catch {
             showToast("入库失败：\(error.localizedDescription)")
         }

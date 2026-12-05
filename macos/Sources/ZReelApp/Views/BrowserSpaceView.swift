@@ -29,6 +29,8 @@ struct BrowserSpaceView: View {
     @State private var navCommand: WebNavCommand?
     @State private var showingHistoryPopover = false
     @State private var showingBookmarksPopover = false
+    @State private var previewTorrent: EngineTorrentResponse?
+    @State private var isProbingTorrentTree = false
 
     private let quickBookmarks: [(String, String)] = [
         ("豆瓣电影", "https://movie.douban.com/explore"),
@@ -461,7 +463,7 @@ struct BrowserSpaceView: View {
                                 Button {
                                     state.collectSniffedMagnet(item)
                                 } label: {
-                                    Text("★ 入库刮削")
+                                    Text("★ IMDb 入库")
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 6)
@@ -470,6 +472,30 @@ struct BrowserSpaceView: View {
                                         .foregroundStyle(ZReelTheme.textPrimary)
                                 }
                                 .buttonStyle(.plain)
+
+                                if item.uri.lowercased().hasPrefix("magnet:?") {
+                                    Button {
+                                        Task {
+                                            isProbingTorrentTree = true
+                                            defer { isProbingTorrentTree = false }
+                                            if let resp = try? await state.sidecarClient.submitMagnet(item.uri) {
+                                                previewTorrent = resp
+                                            } else {
+                                                state.showToast("需 Rust 引擎在线才能预览种子文件树")
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "list.bullet.indent")
+                                            .font(.system(size: 11.5))
+                                            .frame(width: 28, height: 26)
+                                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                                            .foregroundStyle(ZReelTheme.textSecondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isProbingTorrentTree)
+                                    .help("预览种子内文件树")
+                                }
                             }
                         }
                         .padding(11)
@@ -481,6 +507,50 @@ struct BrowserSpaceView: View {
             }
         }
         .background(ZReelTheme.surface.opacity(0.96))
+        .sheet(item: Binding(
+            get: { previewTorrent.map { TorrentTreeSheetItem(torrent: $0) } },
+            set: { if $0 == nil { previewTorrent = nil } }
+        )) { wrapper in
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("种子文件树预览 · \(wrapper.torrent.files.count) 项", systemImage: "list.bullet.indent")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(ZReelTheme.tungsten)
+                    Spacer()
+                    Button("关闭") { previewTorrent = nil }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                }
+                Text(wrapper.torrent.name)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                    .lineLimit(2)
+                Divider().overlay(ZReelTheme.hairline)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(wrapper.torrent.files) { file in
+                            HStack(spacing: 8) {
+                                Image(systemName: file.isVideo ? "film" : (file.isSubtitle ? "captions.bubble" : "doc"))
+                                    .foregroundStyle(file.isVideo ? ZReelTheme.tungsten : (file.isSubtitle ? ZReelTheme.doubanGreen : ZReelTheme.textMuted))
+                                Text(file.name)
+                                    .font(.system(size: 11.5))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(file.formattedSize)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(ZReelTheme.textMuted)
+                            }
+                            .padding(7)
+                            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+                .frame(maxHeight: 280)
+            }
+            .padding(16)
+            .frame(width: 520)
+            .background(ZReelTheme.surface)
+        }
     }
 
     private var bookmarksPopoverContent: some View {
@@ -686,6 +756,16 @@ struct MagnetSniffingWebView: NSViewRepresentable {
             }
             window.addEventListener('load', scan);
             setTimeout(scan, 800);
+            document.addEventListener('copy', () => {
+                const sel = (window.getSelection && window.getSelection().toString()) || '';
+                const m = sel.match(/magnet:\\?xt=urn:btih:[a-zA-Z0-9]{32,40}[^\\s"'<>]*/g);
+                if (m && m.length && window.webkit && window.webkit.messageHandlers.zreelSniffer) {
+                    window.webkit.messageHandlers.zreelSniffer.postMessage({
+                        links: m,
+                        pageURL: window.location.href
+                    });
+                }
+            });
             const observer = new MutationObserver(() => {
                 clearTimeout(window.__zreelScanTimer);
                 window.__zreelScanTimer = setTimeout(scan, 450);
@@ -851,5 +931,21 @@ struct MagnetSniffingWebView: NSViewRepresentable {
             }
             decisionHandler(.allow)
         }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if let mime = navigationResponse.response.mimeType?.lowercased(),
+               mime == "application/x-bittorrent",
+               let url = navigationResponse.response.url {
+                DispatchQueue.main.async { self.onTorrentURLClicked(url) }
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
     }
+}
+
+private struct TorrentTreeSheetItem: Identifiable {
+    var id: String { torrent.infoHash }
+    let torrent: EngineTorrentResponse
 }

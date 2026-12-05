@@ -294,6 +294,21 @@ struct SettingsSheetView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         }
+
+                        Divider().overlay(ZReelTheme.hairline)
+
+                        HStack {
+                            Text("清空当前本地内容库（当前共 \(state.mediaItems.count) 部条目，不删除硬盘视频文件）")
+                                .font(.caption)
+                                .foregroundStyle(ZReelTheme.textSecondary)
+                            Spacer()
+                            Button("清空内容库", role: .destructive) {
+                                state.clearEntireLibrary()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(state.mediaItems.isEmpty)
+                        }
                     }
 
                     // Section 7: Watched Local Directories

@@ -27,15 +27,19 @@ public final class AudioDSPProcessor: @unchecked Sendable {
     private var bandGainsDB: [Double] = Array(repeating: 0, count: 10)
     private var linearGain: Float = 1.0
     private var nightModeEnabled: Bool = false
+    private var delaySeconds: Double = 0.0
     private var coeffs: [BiquadCoeffs] = Array(repeating: BiquadCoeffs(), count: 10)
     // Channel -> 10 band filter states (up to 8 channels for 7.1 surround)
     private var states: [[BiquadState]] = Array(repeating: Array(repeating: BiquadState(), count: 10), count: 8)
+    // Channel -> Ring buffer delay line (lazily sized up to 5.0s when positive delay > 0 is enabled)
+    private var delayBuffers: [[Float]] = Array(repeating: [], count: 8)
+    private var delayWritePos: [Int] = Array(repeating: 0, count: 8)
 
     public init() {
         recomputeCoefficientsLocked()
     }
 
-    public func update(bandsDB: [Double], volumePercent: Double, nightMode: Bool) {
+    public func update(bandsDB: [Double], volumePercent: Double, nightMode: Bool, audioDelaySeconds: Double = 0.0) {
         lock.lock()
         defer { lock.unlock() }
         for i in 0..<min(10, bandsDB.count) {
@@ -43,6 +47,14 @@ public final class AudioDSPProcessor: @unchecked Sendable {
         }
         linearGain = Float(max(0.0, min(2.0, volumePercent / 100.0)))
         nightModeEnabled = nightMode
+        delaySeconds = max(0.0, min(5.0, audioDelaySeconds))
+        if delaySeconds > 0.005 {
+            let cap = Int(sampleRate * 5.0) + 1024
+            for ch in 0..<delayBuffers.count where delayBuffers[ch].count < cap {
+                delayBuffers[ch] = Array(repeating: 0, count: cap)
+                delayWritePos[ch] = 0
+            }
+        }
         recomputeCoefficientsLocked()
     }
 
@@ -67,10 +79,20 @@ public final class AudioDSPProcessor: @unchecked Sendable {
         let hasEQ = bandGainsDB.contains { abs($0) > 0.05 }
         let ch = min(max(0, channelIndex), states.count - 1)
         var chStates = states[ch]
+        let delaySamples = delaySeconds > 0.005 ? Int(delaySeconds * sampleRate) : 0
+        var ringBuf = (delaySamples > 0 && delayBuffers[ch].count > delaySamples) ? delayBuffers[ch] : []
+        var writePos = delayWritePos[ch]
         lock.unlock()
 
         for i in 0..<count {
             var x = samples[i]
+            if delaySamples > 0 && !ringBuf.isEmpty {
+                let cap = ringBuf.count
+                ringBuf[writePos] = x
+                let readPos = (writePos - delaySamples + cap) % cap
+                x = ringBuf[readPos]
+                writePos = (writePos + 1) % cap
+            }
             if hasEQ {
                 for b in 0..<10 {
                     let c = activeCoeffs[b]
@@ -92,6 +114,10 @@ public final class AudioDSPProcessor: @unchecked Sendable {
 
         lock.lock()
         states[ch] = chStates
+        if !ringBuf.isEmpty {
+            delayBuffers[ch] = ringBuf
+            delayWritePos[ch] = writePos
+        }
         lock.unlock()
     }
 

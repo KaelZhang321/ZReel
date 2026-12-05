@@ -9,6 +9,7 @@ struct LibrarySpaceView: View {
     @State private var smartMinDouban: Double = 8.0
     @State private var smartRequire4K: Bool = false
     @State private var smartRequireLocal: Bool = false
+    @State private var inlineMagnetInput: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -151,6 +152,36 @@ struct LibrarySpaceView: View {
 
             Spacer()
 
+            Menu {
+                ForEach(LibrarySortOrder.allCases) { order in
+                    Button("\(state.librarySortOrder == order ? "✓ " : "")\(order.rawValue)") {
+                        state.librarySortOrder = order
+                    }
+                }
+            } label: {
+                Label(state.librarySortOrder.rawValue, systemImage: "arrow.up.arrow.down")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
+                    .foregroundStyle(ZReelTheme.textSecondary)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            Button {
+                state.showingAddMagnetSheet = true
+            } label: {
+                Label("添加磁力", systemImage: "plus.circle.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 7))
+                    .foregroundStyle(ZReelTheme.void)
+            }
+            .buttonStyle(.plain)
+
             Button {
                 state.pickAndScanLocalDirectory()
             } label: {
@@ -206,15 +237,118 @@ struct LibrarySpaceView: View {
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "film.stack")
-                .font(.system(size: 38))
-                .foregroundStyle(ZReelTheme.textMuted)
-            Text("当前筛选条件下暂无影片")
-                .font(.headline)
+        VStack(spacing: 16) {
+            if state.mediaItems.isEmpty {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 42))
+                    .foregroundStyle(ZReelTheme.tungsten.opacity(0.85))
+
+                Text("你的私人胶片暗房还是空的")
+                    .font(.system(size: 22, weight: .bold, design: .serif))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+
+                Text("粘贴任意 magnet:? 磁力链接或 40 位 InfoHash，ZReel 将自动解析片名、匹配 IMDb 影片详情/海报/评分并归档入库")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
+
+                HStack(spacing: 8) {
+                    TextField("粘贴 magnet:?xt=urn:btih:... 或 40 位 InfoHash", text: $inlineMagnetInput)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(ZReelTheme.surface, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                        .frame(width: 390)
+                        .onSubmit {
+                            let raw = inlineMagnetInput
+                            inlineMagnetInput = ""
+                            Task { await state.ingestMagnetToLibrary(raw, autoPlay: false) }
+                        }
+
+                    Button {
+                        let raw = inlineMagnetInput
+                        inlineMagnetInput = ""
+                        Task { await state.ingestMagnetToLibrary(raw, autoPlay: false) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if state.isIngestingMagnet {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "sparkles")
+                            }
+                            Text(state.isIngestingMagnet ? "匹配中..." : "匹配 IMDb 入库")
+                        }
+                        .font(.system(size: 12.5, weight: .bold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
+                        .foregroundStyle(ZReelTheme.void)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(inlineMagnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isIngestingMagnet)
+                }
+
+                if state.isIngestingMagnet && !state.ingestStatusMessage.isEmpty {
+                    Text(state.ingestStatusMessage)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ZReelTheme.tungsten)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        if let raw = NSPasteboard.general.string(forType: .string) {
+                            inlineMagnetInput = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    } label: {
+                        Label("粘贴剪贴板磁力", systemImage: "doc.on.clipboard")
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        state.pickAndScanLocalDirectory()
+                    } label: {
+                        Label("扫描本地电影文件夹", systemImage: "folder.badge.plus")
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        state.activeSpace = .browser
+                    } label: {
+                        Label("前往磁力猎手浏览器", systemImage: "safari")
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain)
+                }
                 .foregroundStyle(ZReelTheme.textSecondary)
-            Button("查看全部藏片") { state.libraryFilter = .all }
+            } else {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 38))
+                    .foregroundStyle(ZReelTheme.textMuted)
+                Text("当前筛选条件下暂无影片")
+                    .font(.headline)
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                Button("查看全部藏片") {
+                    state.selectedCollectionId = nil
+                    state.activeDirectorFilter = nil
+                    state.libraryFilter = .all
+                }
                 .buttonStyle(.bordered)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -391,7 +525,10 @@ struct LibrarySpaceView: View {
                     .fixedSize()
 
                     Menu {
-                        Button("TMDB 刮削元数据与海报") {
+                        Button("IMDb 免 Key 自动补全信息与海报") {
+                            Task { await state.enrichWithIMDb(for: media) }
+                        }
+                        Button("TMDB 刮削中文元数据与高清海报") {
                             Task { await state.scrapeTMDB(for: media) }
                         }
                         Button("OMDb 同步烂番茄 & Metascore") {
@@ -406,6 +543,10 @@ struct LibrarySpaceView: View {
                         }
                         Button("手动纠偏 / 绑定 IMDb 与豆瓣...") {
                             state.rematchTargetMedia = media
+                        }
+                        Divider()
+                        Button("从内容库移除该影片", role: .destructive) {
+                            state.deleteMediaItem(media)
                         }
                     } label: {
                         HStack(spacing: 5) {

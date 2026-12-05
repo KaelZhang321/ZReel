@@ -4,6 +4,242 @@ import ZReelCore
 
 @MainActor
 extension AppState {
+    // MARK: - Magnet Auto-Ingest (Parse Name -> IMDb Lookup & Enrich -> Upsert to Library)
+
+    /// Full automated pipeline:
+    /// 1) Expand bare InfoHash or validate magnet URI
+    /// 2) Parse clean title, year, SxxExx & technical badges from `dn=` (or fallback label)
+    /// 3) Query IMDb (`IMDbLookupService`) for official title, poster, director, cast, overview, runtime & rating
+    /// 4) Cross-check offline IMDb index & optional TMDB (if key configured) + extract real poster accent color
+    /// 5) Merge into existing library item (1:N multi-source) or insert new `MediaItem` into SQLite
+    func ingestMagnetToLibrary(
+        _ rawInput: String,
+        overrideDisplayName: String? = nil,
+        autoPlay: Bool = false
+    ) async {
+        guard let database else { return }
+        guard let magnetURI = MediaFilenameParser.expandBareInfoHashIfNeeded(rawInput) else {
+            showToast("请输入有效的 magnet:? 链接或 40 位 InfoHash")
+            return
+        }
+
+        isIngestingMagnet = true
+        ingestStatusMessage = "正在解析磁力链接与技术规格..."
+        defer {
+            isIngestingMagnet = false
+            ingestStatusMessage = ""
+        }
+
+        let infoHash = MediaFilenameParser.extractInfoHash(from: magnetURI)
+        var rawLabel = overrideDisplayName?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if rawLabel.isEmpty {
+            rawLabel = URLComponents(string: magnetURI)?
+                .queryItems?
+                .first(where: { $0.name == "dn" })?
+                .value?
+                .removingPercentEncoding ?? ""
+        }
+
+        // If magnet has no `dn=` and Rust sidecar is running, try probing torrent metadata name
+        if rawLabel.isEmpty && engineConnected {
+            ingestStatusMessage = "磁力未含片名，正在通过 Rust 引擎探测元数据..."
+            if let resp = try? await sidecarClient.submitMagnet(magnetURI), !resp.name.isEmpty {
+                rawLabel = resp.name
+            }
+        }
+        if rawLabel.isEmpty {
+            rawLabel = infoHash ?? "Untitled Magnet"
+        }
+
+        let parsed = MediaFilenameParser.parse(rawLabel)
+        let sourceId = "mag-\(infoHash ?? UUID().uuidString)"
+        let draftMediaId = "imdb-draft-\(infoHash ?? UUID().uuidString)"
+
+        ingestStatusMessage = "正在 IMDb 检索《\(parsed.cleanTitle)》\(parsed.releaseYear.map { " (\($0))" } ?? "")..."
+        let imdbMeta = try? await IMDbLookupService.resolveFromParsedFilename(parsed)
+
+        var targetItem: MediaItem
+        if let meta = imdbMeta,
+           let existing = try? database.findMediaByExternalIds(tmdbId: nil, imdbId: meta.imdbId) {
+            targetItem = existing
+        } else if let existingByURI = try? database.findMediaBySourceURI(magnetURI) {
+            targetItem = existingByURI
+        } else {
+            let nextCode = String(format: "%02dA", mediaItems.count + 1)
+            let itemId = imdbMeta.map { "imdb-\($0.imdbId)" } ?? draftMediaId
+            targetItem = MediaItem(
+                id: itemId,
+                frameCode: nextCode,
+                mediaType: imdbMeta?.mediaType ?? ((parsed.season != nil || parsed.episode != nil) ? .tv : .movie),
+                title: imdbMeta?.title ?? parsed.cleanTitle,
+                originalTitle: imdbMeta?.originalTitle ?? rawLabel,
+                releaseYear: imdbMeta?.releaseYear ?? parsed.releaseYear ?? Calendar.current.component(.year, from: Date()),
+                runtimeMinutes: imdbMeta?.runtimeMinutes ?? 120,
+                director: imdbMeta?.director ?? "",
+                cast: imdbMeta?.cast ?? [],
+                overview: imdbMeta?.overview ?? "",
+                accentHex: "#E8A849",
+                posterURL: imdbMeta?.posterURL,
+                imdbId: imdbMeta?.imdbId,
+                matchConfidence: imdbMeta?.confidenceScore ?? 65,
+                activity: UserActivity(mediaId: itemId, isFavorite: false, watchStatus: .wanted)
+            )
+        }
+
+        // Apply IMDb metadata enrichment even if merged onto a draft
+        if let meta = imdbMeta {
+            if !meta.title.isEmpty { targetItem.title = meta.title }
+            if !meta.originalTitle.isEmpty { targetItem.originalTitle = meta.originalTitle }
+            targetItem.releaseYear = meta.releaseYear
+            targetItem.runtimeMinutes = meta.runtimeMinutes
+            if !meta.director.isEmpty { targetItem.director = meta.director }
+            if !meta.cast.isEmpty { targetItem.cast = meta.cast }
+            if !meta.overview.isEmpty { targetItem.overview = meta.overview }
+            if let poster = meta.posterURL { targetItem.posterURL = poster }
+            targetItem.imdbId = meta.imdbId
+            targetItem.matchConfidence = max(targetItem.matchConfidence, meta.confidenceScore)
+
+            if let score = meta.ratingScore, score > 0 {
+                targetItem.ratings.removeAll { $0.source == .imdb }
+                targetItem.ratings.append(ExternalRating(
+                    mediaId: targetItem.id,
+                    source: .imdb,
+                    score: score,
+                    voteCount: meta.ratingVotes
+                ))
+            } else if let offline = try? database.lookupImdbOfflineRating(imdbId: meta.imdbId) {
+                targetItem.ratings.removeAll { $0.source == .imdb }
+                targetItem.ratings.append(ExternalRating(
+                    mediaId: targetItem.id,
+                    source: .imdb,
+                    score: offline.averageRating,
+                    voteCount: offline.numVotes
+                ))
+            }
+        }
+
+        let newSource = MediaSource(
+            id: sourceId,
+            mediaId: targetItem.id,
+            sourceType: .magnet,
+            displayName: "磁力 · \(parsed.resolution)\(parsed.dynamicRange != "SDR" ? " \(parsed.dynamicRange)" : "")",
+            uri: magnetURI,
+            infoHash: infoHash,
+            resolution: parsed.resolution,
+            dynamicRange: parsed.dynamicRange,
+            videoCodec: parsed.videoCodec,
+            audioCodec: parsed.audioCodec,
+            hasZhSub: parsed.hasZhSub,
+            peersCount: 0
+        )
+        if !targetItem.sources.contains(where: { $0.uri == magnetURI || (infoHash != nil && $0.infoHash == infoHash) }) {
+            targetItem.sources.insert(newSource, at: 0)
+        }
+
+        // Extract ambient accent color from poster if available
+        if let poster = targetItem.posterURL {
+            ingestStatusMessage = "正在缓存海报并提取暗房主色调..."
+            if let hex = await PosterDiskCache.shared.dominantAccentHex(for: poster) {
+                targetItem.accentHex = hex
+            }
+        }
+
+        do {
+            try database.upsertMediaItem(targetItem)
+            reloadLibrary()
+            selectedMediaId = targetItem.id
+            showingAddMagnetSheet = false
+
+            // Optional secondary enrichment via TMDB if user configured a TMDB Key
+            if !tmdbAPIKey.isEmpty {
+                await scrapeTMDB(for: targetItem, silent: true)
+            }
+
+            if let imdb = imdbMeta {
+                let scoreText = imdb.ratingScore.map { String(format: " · IMDb %.1f", $0) } ?? ""
+                showToast("已通过 IMDb 补全入库：《\(targetItem.title)》(\(targetItem.releaseYear))\(scoreText)")
+            } else {
+                showToast("已解析入库：《\(targetItem.title)》（IMDb 未精确命中，可在详情页纠偏）")
+            }
+
+            if autoPlay, let latest = mediaItems.first(where: { $0.id == targetItem.id }) {
+                play(media: latest, source: latest.sources.first(where: { $0.uri == magnetURI }) ?? latest.sources.first)
+            }
+        } catch {
+            showToast("磁力入库失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Zero-API-key IMDb enrichment for any existing item in the library.
+    func enrichWithIMDb(for item: MediaItem) async {
+        guard let database else { return }
+        isScrapingTMDB = true
+        defer { isScrapingTMDB = false }
+
+        do {
+            let parsed = ParsedMediaFilename(
+                cleanTitle: item.title,
+                releaseYear: item.releaseYear,
+                season: item.mediaType == .tv ? 1 : nil
+            )
+            guard let meta = try await IMDbLookupService.resolveFromParsedFilename(parsed) else {
+                showToast("IMDb 未找到《\(item.title)》匹配条目")
+                return
+            }
+            var updated = item
+            updated.imdbId = meta.imdbId
+            updated.title = meta.title
+            updated.originalTitle = meta.originalTitle
+            updated.releaseYear = meta.releaseYear
+            updated.runtimeMinutes = meta.runtimeMinutes
+            if !meta.director.isEmpty { updated.director = meta.director }
+            if !meta.cast.isEmpty { updated.cast = meta.cast }
+            if !meta.overview.isEmpty { updated.overview = meta.overview }
+            if let poster = meta.posterURL {
+                updated.posterURL = poster
+                if let hex = await PosterDiskCache.shared.dominantAccentHex(for: poster) {
+                    updated.accentHex = hex
+                }
+            }
+            updated.matchConfidence = meta.confidenceScore
+            if let score = meta.ratingScore, score > 0 {
+                updated.ratings.removeAll { $0.source == .imdb }
+                updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: score, voteCount: meta.ratingVotes))
+            } else if let offline = try? database.lookupImdbOfflineRating(imdbId: meta.imdbId) {
+                updated.ratings.removeAll { $0.source == .imdb }
+                updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: offline.averageRating, voteCount: offline.numVotes))
+            }
+            try database.upsertMediaItem(updated)
+            reloadLibrary()
+            showToast("IMDb 信息补全成功：《\(updated.title)》(\(meta.imdbId))")
+        } catch {
+            showToast("IMDb 补全失败：\(error.localizedDescription)")
+        }
+    }
+
+    func deleteMediaItem(_ item: MediaItem) {
+        guard let database else { return }
+        do {
+            try database.deleteMediaItem(id: item.id)
+            if selectedMediaId == item.id { selectedMediaId = nil }
+            reloadLibrary()
+            showToast("已从内容库移除《\(item.title)》")
+        } catch {
+            showToast("移除失败：\(error.localizedDescription)")
+        }
+    }
+
+    func clearEntireLibrary() {
+        guard let database else { return }
+        for item in mediaItems {
+            try? database.deleteMediaItem(id: item.id)
+        }
+        selectedMediaId = nil
+        reloadLibrary()
+        showToast("已清空本地内容库")
+    }
+
     // MARK: - User Activity & Progress
 
     func toggleFavorite(for item: MediaItem) {
@@ -127,6 +363,20 @@ extension AppState {
             }
         }
         persistActivityLogged(mediaItems[idx].activity)
+
+        if let src = activePlayingSource {
+            let selectedAudio = playerSnapshot.audioTracks.first(where: \.isSelected)?.id
+            let selectedSub = playerSnapshot.subtitleTracks.first(where: \.isSelected)?.id
+            let sp = SourcePlaybackProgress(
+                sourceId: src.id,
+                mediaId: playing.id,
+                positionSeconds: currentTime,
+                durationSeconds: duration,
+                audioTrackId: selectedAudio,
+                subtitleTrackId: selectedSub
+            )
+            try? database?.upsertSourceProgress(sp)
+        }
     }
 
     private func persistActivityLogged(_ activity: UserActivity) {

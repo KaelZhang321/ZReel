@@ -162,8 +162,10 @@ extension AppState {
                 return
             }
             playerEngine.load(url: fileURL)
-            if media.activity.progressSeconds > 10 {
-                playerEngine.seek(to: media.activity.progressSeconds)
+            let savedPos = (try? database?.fetchSourceProgress(sourceId: targetSource.id))?.positionSeconds
+                ?? media.activity.progressSeconds
+            if savedPos > 10 {
+                playerEngine.seek(to: savedPos)
             }
             markWatchingIfNeeded(media)
             showToast("正在硬解播放：\(media.title)")
@@ -206,7 +208,8 @@ extension AppState {
 
         showToast("正在向 librqbit 提交磁力并建立 HTTP 206 流...")
         do {
-            let resp = try await sidecarClient.submitMagnet(source.uri)
+            let liveTrackers = await DynamicTrackerService.shared.activeTrackers()
+            let resp = try await sidecarClient.submitMagnet(source.uri, trackers: liveTrackers)
             self.activeTorrentInfoHash = resp.infoHash
             self.activeTorrentStats = resp
 

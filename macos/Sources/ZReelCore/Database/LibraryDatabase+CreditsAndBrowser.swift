@@ -252,4 +252,51 @@ extension LibraryDatabase {
         }
         return domains
     }
+
+    // MARK: - Per-Source Playback Progress & Track Memory (PLAYBACK_PROGRESS)
+
+    public func upsertSourceProgress(_ progress: SourcePlaybackProgress) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try runPrepared("""
+        INSERT INTO playback_progress (source_id, media_id, position_seconds, duration_seconds, audio_track_id, subtitle_track_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_id) DO UPDATE SET
+            position_seconds=excluded.position_seconds,
+            duration_seconds=excluded.duration_seconds,
+            audio_track_id=COALESCE(excluded.audio_track_id, playback_progress.audio_track_id),
+            subtitle_track_id=COALESCE(excluded.subtitle_track_id, playback_progress.subtitle_track_id),
+            updated_at=excluded.updated_at;
+        """) { stmt in
+            bindText(stmt, 1, progress.sourceId)
+            bindText(stmt, 2, progress.mediaId)
+            sqlite3_bind_double(stmt, 3, progress.positionSeconds)
+            sqlite3_bind_double(stmt, 4, progress.durationSeconds)
+            bindOptionalText(stmt, 5, progress.audioTrackId)
+            bindOptionalText(stmt, 6, progress.subtitleTrackId)
+            bindText(stmt, 7, progress.updatedAt)
+        }
+    }
+
+    public func fetchSourceProgress(sourceId: String) throws -> SourcePlaybackProgress? {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        let sql = "SELECT source_id, media_id, position_seconds, duration_seconds, audio_track_id, subtitle_track_id, updated_at FROM playback_progress WHERE source_id = ? LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw ZReelError.sqlExecutionFailed(lastError())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, sourceId)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return SourcePlaybackProgress(
+            sourceId: colText(stmt, 0),
+            mediaId: colText(stmt, 1),
+            positionSeconds: sqlite3_column_double(stmt, 2),
+            durationSeconds: sqlite3_column_double(stmt, 3),
+            audioTrackId: sqlite3_column_type(stmt, 4) == SQLITE_NULL ? nil : colText(stmt, 4),
+            subtitleTrackId: sqlite3_column_type(stmt, 5) == SQLITE_NULL ? nil : colText(stmt, 5),
+            updatedAt: colText(stmt, 6)
+        )
+    }
 }

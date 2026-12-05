@@ -360,8 +360,10 @@ struct TheaterSpaceView: View {
         .brightness(vt.brightness - 1.0)
         .contrast(vt.contrast)
         .saturation(vt.saturation)
+        .hueRotation(.degrees(vt.hueDegrees))
         .rotationEffect(.degrees(Double(vt.rotationDegrees)))
-        .scaleEffect(x: vt.isMirrored ? -1 : 1, y: 1)
+        .scaleEffect(x: (vt.isMirrored ? -1 : 1) * vt.cropScale, y: vt.cropScale)
+        .clipped()
 
         if let ratio = vt.aspectRatio.numericRatio {
             base.aspectRatio(ratio, contentMode: .fit)
