@@ -140,11 +140,12 @@ final class AppState {
     var isPlaying: Bool = false
     var playbackProgressRatio: Double = 0.0
     var volumePercent: Double = 100
+    var lastNonZeroVolumePercent: Double = 100
     var playbackRate: Double = 1.0
     var dualSubtitlesEnabled: Bool = true
     var subtitleFontSize: Double = 18
     var subtitleOffsetSeconds: Double = 0
-    var showingInspector: Bool = true
+    var showingInspector: Bool = false
     var isAlwaysOnTop: Bool = false
 
     // Online Subtitles & DLNA Casting

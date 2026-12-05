@@ -296,38 +296,36 @@ fn parse_udp_tracker_host(tracker: &str) -> Option<(&str, &str)> {
 
 /// Rewrites `udp://domain:port/...` trackers to `udp://<real-ipv4>:port/...` using direct DNS over
 /// `bind_device` so `librqbit` never receives `198.18.x.x` Fake-IPs when bypassing TUN.
+/// Strictly bounded to 2.5s total so slow/dead tracker domains never stall playback startup.
 pub async fn rewrite_trackers_for_direct_interface(
     trackers: &[String],
     bind_device: Option<&str>,
 ) -> Vec<String> {
-    let mut handles = Vec::with_capacity(trackers.len());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+
     for tr in trackers {
         let trimmed = tr.trim().to_string();
-        let dev = bind_device.map(|s| s.to_string());
-        handles.push(tokio::spawn(async move {
-            if let Some((host, tail)) = parse_udp_tracker_host(&trimmed) {
-                let host_owned = host.to_string();
-                let tail_owned = tail.to_string();
+        if let Some((host, tail)) = parse_udp_tracker_host(&trimmed) {
+            let host_owned = host.to_string();
+            let tail_owned = tail.to_string();
+            let dev = bind_device.map(|s| s.to_string());
+            let tx_clone = tx.clone();
+            tokio::spawn(async move {
                 if let Some(ip) = resolve_ipv4_direct(host_owned, dev).await {
-                    return Some(format!("udp://{}{}", ip, tail_owned));
+                    let _ = tx_clone.send(format!("udp://{}{}", ip, tail_owned));
                 }
-                // Drop unresolved UDP tracker in direct-bypass mode to avoid Fake-IP timeouts
-                return None;
-            }
-            // Keep HTTP/HTTPS trackers as-is (or drop if Fake-IP would fail)
-            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                return Some(trimmed);
-            }
-            None
-        }));
+            });
+        } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            let _ = tx.send(trimmed);
+        }
     }
+    drop(tx);
 
     let mut out = Vec::new();
-    for h in handles {
-        if let Ok(Some(rewritten)) = h.await {
-            if !out.contains(&rewritten) {
-                out.push(rewritten);
-            }
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+    while let Ok(Some(rewritten)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        if !out.contains(&rewritten) {
+            out.push(rewritten);
         }
     }
     out

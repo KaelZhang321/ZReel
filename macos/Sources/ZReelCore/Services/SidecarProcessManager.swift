@@ -25,6 +25,7 @@ public struct SidecarReadyEvent: Codable, Sendable {
 /// Generates a random per-launch Bearer token, binds strictly to 127.0.0.1, and cleans up on exit.
 public final class SidecarProcessManager: @unchecked Sendable {
     private var process: Process?
+    private var stderrHandle: FileHandle?
     private let lock = NSLock()
     public private(set) var activeClient: SidecarClient?
     public private(set) var readyEvent: SidecarReadyEvent?
@@ -155,15 +156,22 @@ public final class SidecarProcessManager: @unchecked Sendable {
         proc.standardOutput = stdoutPipe
         proc.standardError = stderrPipe
 
+        // Continuously drain stderr so the 64KB macOS pipe buffer can never fill up and deadlock zreel-engine.
+        let errRead = stderrPipe.fileHandleForReading
+        errRead.readabilityHandler = { handle in
+            _ = handle.availableData
+        }
+
         try proc.run()
 
         lock.withLock {
             self.process = proc
+            self.stderrHandle = errRead
             self.binaryPath = engineURL.path
         }
 
         // Read the ready JSON line emitted by zreel-engine on stdout
-        let ready = try await readReadyEvent(from: stdoutPipe.fileHandleForReading, timeoutSeconds: 8.0)
+        let ready = try await readReadyEvent(from: stdoutPipe.fileHandleForReading, timeoutSeconds: 12.0)
         let client = SidecarClient(port: ready.port, bearerToken: token)
 
         lock.withLock {
@@ -177,11 +185,14 @@ public final class SidecarProcessManager: @unchecked Sendable {
     public func stop() {
         lock.lock()
         let proc = self.process
+        let errHandle = self.stderrHandle
         self.process = nil
+        self.stderrHandle = nil
         self.activeClient = nil
         self.readyEvent = nil
         lock.unlock()
 
+        errHandle?.readabilityHandler = nil
         guard let proc, proc.isRunning else { return }
         proc.terminate()
     }

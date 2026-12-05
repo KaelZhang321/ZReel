@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use librqbit::limits::LimitsConfig;
-use librqbit::{Api, ConnectionOptions, DhtSessionConfig, Session, SessionOptions};
+use librqbit::{Api, ConnectionOptions, DhtSessionConfig, ListenerMode, ListenerOptions, Session, SessionOptions};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -145,6 +145,16 @@ async fn main() -> anyhow::Result<()> {
         }
         if no_listen {
             opts.listen = None;
+        } else {
+            // Enable BOTH TCP and uTP (BEP 29 UDP) listener on an ephemeral IPv4 port so librqbit
+            // creates an active UtpSocket for outbound uTP connections (critical for NAT/CN peers!).
+            opts.listen = Some(ListenerOptions {
+                mode: ListenerMode::TcpAndUtp,
+                listen_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
+                enable_upnp_port_forwarding: !anonymous_mode,
+                ipv4_only: true,
+                ..Default::default()
+            });
         }
         if anonymous_mode {
             opts.disable_local_service_discovery = true;
@@ -182,21 +192,31 @@ async fn main() -> anyhow::Result<()> {
             );
             match Session::new_with_opts(
                 resolved_cache.clone(),
-                build_opts(true, false, true),
+                build_opts(true, false, false),
             )
             .await
             {
                 Ok(s) => s,
                 Err(second_err) => {
                     warn!(
-                        "Ephemeral DHT bind failed ({}), falling back to tracker-only session...",
+                        "Ephemeral DHT + uTP bind failed ({}), falling back to tracker-only uTP session...",
                         second_err
                     );
-                    Session::new_with_opts(
+                    match Session::new_with_opts(
                         resolved_cache.clone(),
-                        build_opts(false, true, true),
+                        build_opts(false, true, false),
                     )
-                    .await?
+                    .await
+                    {
+                        Ok(s) => s,
+                        Err(_) => {
+                            Session::new_with_opts(
+                                resolved_cache.clone(),
+                                build_opts(false, true, true),
+                            )
+                            .await?
+                        }
+                    }
                 }
             }
         }

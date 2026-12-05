@@ -146,6 +146,23 @@ struct TheaterSpaceView: View {
             } else if press.key == .rightArrow {
                 state.seekRelative(state.keybindingPreset.seekStepSeconds)
                 return .handled
+            } else if press.key == .upArrow {
+                let next = min(200, state.volumePercent + 10)
+                state.applyVolumePercent(next)
+                state.showToast("音量：\(Int(next))%")
+                return .handled
+            } else if press.key == .downArrow {
+                let next = max(0, state.volumePercent - 10)
+                state.applyVolumePercent(next)
+                state.showToast("音量：\(Int(next))%")
+                return .handled
+            } else if press.key == .escape {
+                if let win = NSApp.keyWindow, win.styleMask.contains(.fullScreen) {
+                    win.toggleFullScreen(nil)
+                } else {
+                    state.activeSpace = .library
+                }
+                return .handled
             } else if state.handleTheaterKey(press.characters) {
                 return .handled
             }
@@ -412,6 +429,7 @@ struct TheaterSpaceView: View {
                             .background(ZReelTheme.void.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
+                    .help("返回放映室片库（Esc）")
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -462,6 +480,7 @@ struct TheaterSpaceView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(state.isSavingStreamToDisk)
+                            .help("将当前已缓存的磁力流永久保存到本地影片目录")
                         }
                         Button {
                             state.toggleAlwaysOnTop()
@@ -473,7 +492,7 @@ struct TheaterSpaceView: View {
                                 .foregroundStyle(state.isAlwaysOnTop ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
                         }
                         .buttonStyle(.plain)
-                        .help("悬浮置顶小窗")
+                        .help(state.isAlwaysOnTop ? "取消窗口悬浮置顶" : "开启窗口悬浮置顶")
                     }
                 }
                 .padding(16)
@@ -524,6 +543,9 @@ struct TheaterSpaceView: View {
             if case .active = phase {
                 bumpHUDActivity()
             }
+        }
+        .onTapGesture(count: 2) {
+            state.toggleFullScreen()
         }
         .onTapGesture {
             bumpHUDActivity()
@@ -636,6 +658,7 @@ struct TheaterSpaceView: View {
                 )
             }
             .frame(height: 12)
+            .help("拖动或点击进度条跳转播放位置（灰色段为已缓存区间）")
 
             HStack(spacing: 8) {
                 Button { state.stepFrame(by: -1) } label: {
@@ -645,7 +668,7 @@ struct TheaterSpaceView: View {
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
-                .help("逐帧后退")
+                .help("逐帧后退（单帧步退）")
 
                 Button { state.togglePlayPause() } label: {
                     Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
@@ -655,6 +678,7 @@ struct TheaterSpaceView: View {
                         .foregroundStyle(ZReelTheme.void)
                 }
                 .buttonStyle(.plain)
+                .help(state.isPlaying ? "暂停播放（空格键）" : "开始播放（空格键）")
 
                 Button { state.stepFrame(by: 1) } label: {
                     Image(systemName: "forward.frame.fill")
@@ -663,12 +687,17 @@ struct TheaterSpaceView: View {
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
-                .help("逐帧前进")
+                .help("逐帧前进（单帧步进）")
 
                 HStack(spacing: 5) {
-                    Image(systemName: "speaker.wave.2.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(ZReelTheme.textSecondary)
+                    Button { state.toggleMute() } label: {
+                        Image(systemName: state.volumePercent <= 0.1 ? "speaker.slash.fill" : (state.volumePercent > 100 ? "speaker.wave.3.fill" : "speaker.wave.2.fill"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(state.volumePercent <= 0.1 ? ZReelTheme.textMuted : (state.volumePercent > 100 ? .red : ZReelTheme.textSecondary))
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .help(state.volumePercent <= 0.1 ? "取消静音" : "点击静音")
                     Slider(
                         value: Binding(
                             get: { state.volumePercent },
@@ -678,6 +707,7 @@ struct TheaterSpaceView: View {
                     )
                     .frame(width: compact ? 58 : 82)
                     .tint(state.volumePercent > 100 ? .red : ZReelTheme.tungsten)
+                    .help("调节音量（0%–200%，超过 100% 启用软件增益，↑/↓ 键微调）")
                     if !compact {
                         Text("\(Int(state.volumePercent))%")
                             .font(.system(size: 10.5, design: .monospaced))
@@ -697,7 +727,7 @@ struct TheaterSpaceView: View {
                         .foregroundStyle(snap.abLoop.pointA != nil ? ZReelTheme.doubanGreen : ZReelTheme.textPrimary)
                 }
                 .buttonStyle(.plain)
-                .help("A-B 区间循环")
+                .help("A-B 区间循环（依次点击设置 A 点、B 点、关闭循环）")
 
                 Button { state.captureScreenshot() } label: {
                     Image(systemName: "camera")
@@ -706,7 +736,7 @@ struct TheaterSpaceView: View {
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
-                .help("原分辨率截图至桌面")
+                .help("截取当前原分辨率画面并保存至桌面")
 
                 Button {
                     let rates = [1.0, 1.25, 1.5, 2.0, 0.75]
@@ -721,6 +751,7 @@ struct TheaterSpaceView: View {
                         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
+                .help("切换播放倍速（1x / 1.25x / 1.5x / 2x / 0.75x，保持原音调）")
 
                 Button {
                     showingDLNAPopover.toggle()
@@ -742,7 +773,7 @@ struct TheaterSpaceView: View {
 
                 AirPlayPickerView()
                     .frame(width: 26, height: 26)
-                    .help("AirPlay 隔空播放")
+                    .help("AirPlay 隔空播放至 Apple TV 或支持设备")
 
                 if AVPictureInPictureController.isPictureInPictureSupported() {
                     Button {
@@ -756,7 +787,7 @@ struct TheaterSpaceView: View {
                             .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                     }
                     .buttonStyle(.plain)
-                    .help("macOS 系统原生画中画 (PiP)")
+                    .help("开启 / 退出 macOS 系统原生画中画 (PiP)")
                 }
 
                 Menu {
@@ -773,7 +804,18 @@ struct TheaterSpaceView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("外部播放器兜底 (IINA / VLC / Infuse)")
+                .help("使用外部播放器打开当前片流（IINA / VLC / Infuse）")
+
+                Button {
+                    state.toggleFullScreen()
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11.5))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("进入 / 退出全屏播放（双击画面也可切换）")
 
                 Button {
                     state.showingInspector.toggle()
@@ -785,6 +827,7 @@ struct TheaterSpaceView: View {
                         .foregroundStyle(state.showingInspector ? ZReelTheme.tungsten : ZReelTheme.textPrimary)
                 }
                 .buttonStyle(.plain)
+                .help(state.showingInspector ? "收起右侧影院控制台" : "展开右侧影院控制台（选集 / 字幕 / 音画调校）")
             }
         }
         .padding(14)

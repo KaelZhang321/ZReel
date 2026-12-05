@@ -62,11 +62,11 @@ extension AppState {
                 ? "↓ \(detail.formattedDownloadSpeed)"
                 : (detail.finished ? "缓存完成" : "\(detail.peers) Peers")
 
-            // 15-second dead-torrent circuit breaker guard
+            // 35-second dead-torrent circuit breaker guard (gives uTP NAT peers time to unchoke)
             if !detail.finished && detail.downloadBytesPerSec == 0 {
                 deadTorrentStallSeconds += 1
-                if deadTorrentStallSeconds == 15 {
-                    let msg = "当前磁力 15 秒无下载速度（Peers: \(detail.peers)），建议切换其他高健康度片源或保留后台等待做种"
+                if deadTorrentStallSeconds == 35 {
+                    let msg = "当前磁力 35 秒无下载速度（Peers: \(detail.peers)，做种: \(detail.seeders)），可能处于排队等待做种或片源冷门，可继续等待或切换其他片源"
                     deadTorrentWarningMessage = msg
                     showToast(msg)
                 }
@@ -510,8 +510,27 @@ extension AppState {
     }
 
     func applyVolumePercent(_ percent: Double) {
-        volumePercent = percent
-        playerEngine.setVolumePercent(percent)
+        let clamped = max(0, min(200, percent))
+        volumePercent = clamped
+        if clamped > 0 {
+            lastNonZeroVolumePercent = clamped
+        }
+        playerEngine.setVolumePercent(clamped)
+    }
+
+    func toggleMute() {
+        if volumePercent > 0 {
+            applyVolumePercent(0)
+            showToast("已静音")
+        } else {
+            let restored = lastNonZeroVolumePercent > 0 ? lastNonZeroVolumePercent : 100
+            applyVolumePercent(restored)
+            showToast("已恢复音量：\(Int(restored))%")
+        }
+    }
+
+    func toggleFullScreen() {
+        NSApp.keyWindow?.toggleFullScreen(nil)
     }
 
     func applyAudioEQChange() {

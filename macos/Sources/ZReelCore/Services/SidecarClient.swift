@@ -200,6 +200,15 @@ public struct EngineTorrentResponse: Codable, Equatable, Sendable {
 
 /// HTTP client talking to the local Rust `zreel-engine` (librqbit) sidecar bound strictly to 127.0.0.1.
 public struct SidecarClient: Sendable {
+    /// Dedicated proxy-free session so localhost 127.0.0.1 traffic never touches macOS HTTP/SOCKS proxy rules.
+    private static let localSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.connectionProxyDictionary = [:]
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForResource = 300
+        return URLSession(configuration: cfg)
+    }()
+
     public let port: Int
     public let baseURL: URL
     public let bearerToken: String
@@ -222,7 +231,7 @@ public struct SidecarClient: Sendable {
         var req = URLRequest(url: baseURL.appendingPathComponent("health"))
         req.timeoutInterval = 2.5
         applyAuth(to: &req)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw ZReelError.sidecarUnavailable("Sidecar 健康检查未通过")
         }
@@ -233,7 +242,7 @@ public struct SidecarClient: Sendable {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/v1/torrents"))
         req.timeoutInterval = 4.0
         applyAuth(to: &req)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw ZReelError.sidecarUnavailable("无法拉取任务列表")
         }
@@ -244,7 +253,7 @@ public struct SidecarClient: Sendable {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/v1/torrents/\(idOrHash)"))
         req.timeoutInterval = 4.0
         applyAuth(to: &req)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw ZReelError.sidecarUnavailable("无法获取种子实时状态")
         }
@@ -258,12 +267,12 @@ public struct SidecarClient: Sendable {
         }
         var req = URLRequest(url: baseURL.appendingPathComponent("api/v1/torrents"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 30.0
+        req.timeoutInterval = 55.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &req)
         req.httpBody = try JSONEncoder().encode(Payload(magnet: magnetURI, trackers: trackers.isEmpty ? nil : trackers))
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? "HTTP 错误"
             throw ZReelError.sidecarUnavailable("无法提交磁力任务至 Rust 引擎：\(msg)")
@@ -296,7 +305,7 @@ public struct SidecarClient: Sendable {
             )
         )
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? "探测超时"
             throw ZReelError.sidecarUnavailable(msg)
@@ -311,7 +320,7 @@ public struct SidecarClient: Sendable {
         }
         var req = URLRequest(url: baseURL.appendingPathComponent("api/v1/torrents"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 30.0
+        req.timeoutInterval = 55.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &req)
         req.httpBody = try JSONEncoder().encode(
@@ -321,7 +330,7 @@ public struct SidecarClient: Sendable {
             )
         )
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? "HTTP 错误"
             throw ZReelError.sidecarUnavailable("无法提交种子文件至 Rust 引擎：\(msg)")
@@ -338,7 +347,7 @@ public struct SidecarClient: Sendable {
         req.httpMethod = "DELETE"
         req.timeoutInterval = 5.0
         applyAuth(to: &req)
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw ZReelError.sidecarUnavailable("移除种子任务失败")
         }
@@ -348,7 +357,7 @@ public struct SidecarClient: Sendable {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/v1/cache/stats"))
         req.timeoutInterval = 4.0
         applyAuth(to: &req)
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw ZReelError.sidecarUnavailable("无法读取缓存统计")
         }
@@ -363,7 +372,7 @@ public struct SidecarClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &req)
         req.httpBody = try JSONEncoder().encode(Payload(max_bytes: maxBytes))
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw ZReelError.sidecarUnavailable("执行 LRU 缓存清理失败")
         }
@@ -385,7 +394,7 @@ public struct SidecarClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &req)
         req.httpBody = try JSONEncoder().encode(Payload(file_index: fileIndex, destination_dir: destinationDir))
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let msg = String(data: data, encoding: .utf8) ?? "保存失败"
             throw ZReelError.sidecarUnavailable("保存到本地片库失败：\(msg)")
@@ -404,7 +413,7 @@ public struct SidecarClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &req)
         req.httpBody = try JSONEncoder().encode(Payload(info_hash: infoHash, file_index: fileIndex))
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             throw ZReelError.sidecarUnavailable("无法开启局域网投屏只读通道")
         }
@@ -421,7 +430,7 @@ public struct SidecarClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &req)
         req.httpBody = try JSONEncoder().encode(Payload(file_path: filePath))
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             let msg = String(data: data, encoding: .utf8) ?? "HTTP 错误"
             throw ZReelError.sidecarUnavailable("无法开启本地文件局域网投屏通道：\(msg)")
@@ -442,7 +451,7 @@ public struct SidecarClient: Sendable {
                     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
                 }
                 do {
-                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+                    let (bytes, resp) = try await Self.localSession.bytes(for: req)
                     guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
                         throw ZReelError.sidecarUnavailable("SSE 实时事件流握手失败")
                     }
@@ -477,7 +486,7 @@ public struct SidecarClient: Sendable {
         req.httpMethod = "DELETE"
         req.timeoutInterval = 4.0
         applyAuth(to: &req)
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw ZReelError.sidecarUnavailable("关闭局域网投屏通道失败")
         }
