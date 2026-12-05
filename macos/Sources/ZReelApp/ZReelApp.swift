@@ -10,7 +10,7 @@ struct ZReelApp: App {
         WindowGroup {
             ContentView(state: state)
                 .preferredColorScheme(.dark)
-                .frame(minWidth: 1120, minHeight: 700)
+                .frame(minWidth: 840, minHeight: 560)
                 .onOpenURL { url in
                     handleIncomingURL(url)
                 }

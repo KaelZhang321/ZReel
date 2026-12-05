@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import ZReelCore
 
@@ -10,619 +11,723 @@ struct LibrarySpaceView: View {
     @State private var smartRequire4K: Bool = false
     @State private var smartRequireLocal: Bool = false
     @State private var inlineMagnetInput: String = ""
+    @State private var hoveredSourceId: String?
+    @State private var hoveredGridId: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            filterActionBar
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let hPad: CGFloat = w < 980 ? 18 : 28
 
-            switch state.libraryViewStyle {
-            case .lightTable:
-                if let media = state.selectedMedia {
-                    heroFocusStage(media)
-                } else {
-                    emptyStateView
-                }
-            case .grid:
-                gridView
-            case .timeline:
-                timelineView
-            }
+            VStack(spacing: 0) {
+                filterActionBar(width: w, hPad: hPad)
 
-            filmstripDock
-        }
-    }
-
-    private var filterActionBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(LibraryFilter.allCases) { filter in
-                    let active = state.libraryFilter == filter && state.selectedCollectionId == nil
-                    Button(filter == .needsReview && state.lowConfidenceCount > 0 ? "\(filter.rawValue) (\(state.lowConfidenceCount))" : filter.rawValue) {
-                        state.selectedCollectionId = nil
-                        state.libraryFilter = filter
-                        if let first = state.filteredMediaItems.first {
-                            state.selectedMediaId = first.id
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: active ? .semibold : .regular))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(active ? ZReelTheme.tungsten.opacity(0.18) : Color.white.opacity(0.04), in: Capsule())
-                    .overlay(Capsule().stroke(active ? ZReelTheme.tungsten.opacity(0.42) : ZReelTheme.hairline, lineWidth: 1))
-                    .foregroundStyle(active ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
-                }
-
-                // Custom Collections Menu
-                Menu {
-                    Button("全部影片") { state.selectedCollectionId = nil }
-                    if !state.collections.isEmpty {
-                        Divider()
-                        ForEach(state.collections) { col in
-                            let matchCount = col.isSmart
-                                ? state.mediaItems.filter { col.matches($0) }.count
-                                : col.mediaIds.count
-                            Button("\(col.isSmart ? "⚡ " : "")\(col.name) (\(matchCount))") {
-                                state.selectedCollectionId = col.id
-                            }
-                        }
-                    }
-                    Divider()
-                    Button("+ 新建片单 / 动态智能片单...") {
-                        showingNewCollectionPopover = true
-                    }
-                } label: {
-                    let activeCol = state.collections.first { $0.id == state.selectedCollectionId }
-                    Label(activeCol?.name ?? "片单", systemImage: activeCol?.isSmart == true ? "sparkles.rectangle.stack" : "rectangle.stack")
-                        .font(.system(size: 11, weight: activeCol != nil ? .bold : .medium))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(activeCol != nil ? ZReelTheme.tungsten.opacity(0.18) : Color.white.opacity(0.04), in: Capsule())
-                        .overlay(Capsule().stroke(activeCol != nil ? ZReelTheme.tungsten.opacity(0.42) : ZReelTheme.hairline, lineWidth: 1))
-                        .foregroundStyle(activeCol != nil ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .popover(isPresented: $showingNewCollectionPopover) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(newCollectionIsSmart ? "新建动态智能片单" : "新建自定义片单")
-                            .font(.caption.bold())
-                            .foregroundStyle(ZReelTheme.tungsten)
-                        TextField("如：豆瓣 8.5+ 4K 珍藏", text: $newCollectionName)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 240)
-                        Toggle("启用动态智能规则（自动收录符合条件影片）", isOn: $newCollectionIsSmart)
-                            .toggleStyle(.switch)
-                            .font(.caption)
-                        if newCollectionIsSmart {
-                            HStack {
-                                Text("豆瓣 ≥ \(String(format: "%.1f", smartMinDouban))")
-                                    .font(.caption2.monospaced())
-                                    .frame(width: 76, alignment: .leading)
-                                Slider(value: $smartMinDouban, in: 0...9.5, step: 0.5)
-                                    .tint(ZReelTheme.tungsten)
-                            }
-                            Toggle("仅限 2160p (4K) 片源", isOn: $smartRequire4K)
-                                .font(.caption2)
-                            Toggle("仅限已存本地硬盘片源", isOn: $smartRequireLocal)
-                                .font(.caption2)
-                        }
-                        HStack {
-                            Spacer()
-                            Button("创建") {
-                                if newCollectionIsSmart {
-                                    let rule = SmartCollectionRule(
-                                        minDoubanScore: smartMinDouban > 0 ? smartMinDouban : nil,
-                                        resolution: smartRequire4K ? "2160p" : nil,
-                                        sourceType: smartRequireLocal ? .localFile : nil
-                                    )
-                                    state.createSmartCollection(name: newCollectionName, rule: rule)
-                                } else {
-                                    state.createCollection(name: newCollectionName)
-                                }
-                                newCollectionName = ""
-                                showingNewCollectionPopover = false
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(ZReelTheme.tungsten)
-                            .foregroundStyle(ZReelTheme.void)
-                        }
-                    }
-                    .padding(12)
-                    .background(ZReelTheme.surface)
-                }
-
-                if let dir = state.activeDirectorFilter {
-                    Button {
-                        state.activeDirectorFilter = nil
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("影人：\(dir)")
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(ZReelTheme.doubanGreen.opacity(0.18), in: Capsule())
-                        .foregroundStyle(ZReelTheme.doubanGreen)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Spacer()
-
-            Menu {
-                ForEach(LibrarySortOrder.allCases) { order in
-                    Button("\(state.librarySortOrder == order ? "✓ " : "")\(order.rawValue)") {
-                        state.librarySortOrder = order
-                    }
-                }
-            } label: {
-                Label(state.librarySortOrder.rawValue, systemImage: "arrow.up.arrow.down")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
-                    .foregroundStyle(ZReelTheme.textSecondary)
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
-            Button {
-                state.showingAddMagnetSheet = true
-            } label: {
-                Label("添加磁力", systemImage: "plus.circle.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 7))
-                    .foregroundStyle(ZReelTheme.void)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                state.pickAndScanLocalDirectory()
-            } label: {
-                Label("扫描目录", systemImage: "folder.badge.plus")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
-                    .foregroundStyle(ZReelTheme.textPrimary)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                state.pickAndImportRatingsCSV()
-            } label: {
-                Label("导入 CSV", systemImage: "square.and.arrow.down")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
-                    .foregroundStyle(ZReelTheme.textPrimary)
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                Task { await state.syncIMDbOfflineDataset() }
-            } label: {
-                HStack(spacing: 5) {
-                    if state.isSyncingIMDb {
-                        ProgressView().controlSize(.mini)
+                switch state.libraryViewStyle {
+                case .lightTable:
+                    if let media = state.selectedMedia {
+                        heroFocusStage(media, width: w, height: h, hPad: hPad)
                     } else {
-                        Image(systemName: "arrow.triangle.2.circlepath")
+                        emptyStateView(width: w)
                     }
-                    Text(state.isSyncingIMDb
-                         ? "同步 IMDb (\(state.imdbSyncProgressRows / 1000)k)"
-                         : (state.imdbOfflineCount > 0 ? "IMDb 离线库 (\(state.imdbOfflineCount / 1000)k)" : "同步 IMDb 离线评分"))
+                case .grid:
+                    if state.filteredMediaItems.isEmpty {
+                        emptyStateView(width: w)
+                    } else {
+                        gridView(hPad: hPad)
+                    }
+                case .timeline:
+                    if state.filteredMediaItems.isEmpty {
+                        emptyStateView(width: w)
+                    } else {
+                        timelineView(hPad: hPad)
+                    }
                 }
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(ZReelTheme.doubanGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.doubanGreen.opacity(0.35), lineWidth: 1))
-                .foregroundStyle(ZReelTheme.doubanGreen)
+
+                if !state.mediaItems.isEmpty {
+                    filmstripDock(compact: h < 720, hPad: hPad)
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(state.isSyncingIMDb)
+            .frame(width: w, height: h)
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 10)
-        .padding(.bottom, 4)
     }
 
-    private var emptyStateView: some View {
-        VStack(spacing: 16) {
-            if state.mediaItems.isEmpty {
-                Image(systemName: "film.stack")
-                    .font(.system(size: 42))
-                    .foregroundStyle(ZReelTheme.tungsten.opacity(0.85))
+    // MARK: - Responsive Filter & Action Bar
 
-                Text("你的私人胶片暗房还是空的")
-                    .font(.system(size: 22, weight: .bold, design: .serif))
-                    .foregroundStyle(ZReelTheme.textPrimary)
-
-                Text("粘贴任意 magnet:? 磁力链接或 40 位 InfoHash，ZReel 将自动解析片名、匹配 IMDb 影片详情/海报/评分并归档入库")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ZReelTheme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 480)
-
-                HStack(spacing: 8) {
-                    TextField("粘贴 magnet:?xt=urn:btih:... 或 40 位 InfoHash", text: $inlineMagnetInput)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.textPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(ZReelTheme.surface, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
-                        .frame(width: 390)
-                        .onSubmit {
-                            let raw = inlineMagnetInput
-                            inlineMagnetInput = ""
-                            Task { await state.ingestMagnetToLibrary(raw, autoPlay: false) }
-                        }
-
-                    Button {
-                        let raw = inlineMagnetInput
-                        inlineMagnetInput = ""
-                        Task { await state.ingestMagnetToLibrary(raw, autoPlay: false) }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if state.isIngestingMagnet {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "sparkles")
+    private func filterActionBar(width: CGFloat, hPad: CGFloat) -> some View {
+        let showExpandedTools = width >= 1180
+        return HStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(LibraryFilter.allCases) { filter in
+                        let active = state.libraryFilter == filter && state.selectedCollectionId == nil
+                        Button(filter == .needsReview && state.lowConfidenceCount > 0 ? "\(filter.rawValue) (\(state.lowConfidenceCount))" : filter.rawValue) {
+                            state.selectedCollectionId = nil
+                            state.libraryFilter = filter
+                            if let first = state.filteredMediaItems.first {
+                                state.selectedMediaId = first.id
                             }
-                            Text(state.isIngestingMagnet ? "匹配中..." : "匹配 IMDb 入库")
-                        }
-                        .font(.system(size: 12.5, weight: .bold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
-                        .foregroundStyle(ZReelTheme.void)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(inlineMagnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isIngestingMagnet)
-                }
-
-                if state.isIngestingMagnet && !state.ingestStatusMessage.isEmpty {
-                    Text(state.ingestStatusMessage)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.tungsten)
-                }
-
-                HStack(spacing: 10) {
-                    Button {
-                        if let raw = NSPasteboard.general.string(forType: .string) {
-                            inlineMagnetInput = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        }
-                    } label: {
-                        Label("粘贴剪贴板磁力", systemImage: "doc.on.clipboard")
-                            .font(.system(size: 11.5))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        state.pickAndScanLocalDirectory()
-                    } label: {
-                        Label("扫描本地电影文件夹", systemImage: "folder.badge.plus")
-                            .font(.system(size: 11.5))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        state.activeSpace = .browser
-                    } label: {
-                        Label("前往磁力猎手浏览器", systemImage: "safari")
-                            .font(.system(size: 11.5))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .foregroundStyle(ZReelTheme.textSecondary)
-            } else {
-                Image(systemName: "film.stack")
-                    .font(.system(size: 38))
-                    .foregroundStyle(ZReelTheme.textMuted)
-                Text("当前筛选条件下暂无影片")
-                    .font(.headline)
-                    .foregroundStyle(ZReelTheme.textSecondary)
-                Button("查看全部藏片") {
-                    state.selectedCollectionId = nil
-                    state.activeDirectorFilter = nil
-                    state.libraryFilter = .all
-                }
-                .buttonStyle(.bordered)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func heroFocusStage(_ media: MediaItem) -> some View {
-        HStack(alignment: .center, spacing: 26) {
-            // Poster Frame (real TMDB poster if scraped, else darkroom film-plate artwork)
-            posterCard(media, width: 170, height: 252)
-
-            // Middle: Editorial Movie Typography & Tri-Rating Ticket
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 8) {
-                    badge("已入库 · \(media.sources.count) 源", color: ZReelTheme.doubanGreen)
-                    if let first = media.sources.first {
-                        badge("\(first.resolution) \(first.dynamicRange)", color: ZReelTheme.dolbySilver, mono: true)
-                        badge(first.audioCodec, color: ZReelTheme.dolbySilver, mono: true)
-                    }
-                    if media.activity.watchStatus != .none {
-                        badge(media.activity.watchStatus.displayName, color: ZReelTheme.tungsten)
-                    }
-                    if media.needsManualReview {
-                        Button {
-                            state.rematchTargetMedia = media
-                        } label: {
-                            badge("待确认 \(media.matchConfidence)% · 点此纠偏", color: .orange)
                         }
                         .buttonStyle(.plain)
-                    }
-                }
-
-                Text(media.title)
-                    .font(.system(size: 34, weight: .bold, design: .serif))
-                    .foregroundStyle(ZReelTheme.textPrimary)
-                    .lineLimit(2)
-
-                HStack(spacing: 6) {
-                    Text("\(media.originalTitle) · \(media.releaseYear) · \(media.runtimeMinutes) MIN")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.textSecondary)
-                    if !media.director.isEmpty {
-                        Button("· \(media.director)") {
-                            state.activeDirectorFilter = (state.activeDirectorFilter == media.director) ? nil : media.director
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.tungsten)
-                        .help("点击筛选该导演的全部藏片")
-                    }
-                }
-
-                if !media.cast.isEmpty {
-                    HStack(spacing: 6) {
-                        Text("主演")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(ZReelTheme.textMuted)
-                        ForEach(media.cast.prefix(4), id: \.self) { actor in
-                            let selected = state.activeDirectorFilter == actor
-                            Button(actor) {
-                                state.activeDirectorFilter = selected ? nil : actor
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10.5))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(selected ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.05), in: Capsule())
-                            .foregroundStyle(selected ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
-                            .help("点击反查「\(actor)」参演的全部片库藏片")
-                        }
-                    }
-                }
-
-                triRatingTicket(media)
-
-                Text(media.overview)
-                    .font(.system(size: 13))
-                    .lineSpacing(4)
-                    .foregroundStyle(ZReelTheme.textSecondary)
-                    .lineLimit(3)
-                    .frame(maxWidth: 500, alignment: .leading)
-
-                HStack(spacing: 9) {
-                    Button {
-                        state.play(media: media)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "play.fill")
-                            Text(media.activity.formattedProgress.map { "继续播放 \($0)" } ?? "立即放映")
-                        }
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(ZReelTheme.void)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8.5)
-                        .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        state.toggleFavorite(for: media)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: media.activity.isFavorite ? "star.fill" : "star")
-                            Text(media.activity.isFavorite ? "已收藏" : "收藏")
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(media.activity.isFavorite ? ZReelTheme.tungsten : ZReelTheme.textPrimary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .background(media.activity.isFavorite ? ZReelTheme.tungsten.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(media.activity.isFavorite ? ZReelTheme.tungsten.opacity(0.5) : ZReelTheme.hairlineHi, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        state.editingNotesMedia = media
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: media.activity.notes.isEmpty ? "square.and.pencil" : "text.quote")
-                            Text(media.activity.notes.isEmpty ? "写笔记" : "影评")
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(media.activity.notes.isEmpty ? ZReelTheme.textPrimary : ZReelTheme.tungsten)
+                        .font(.system(size: 11, weight: active ? .semibold : .regular))
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                        .padding(.vertical, 4.5)
+                        .background(active ? ZReelTheme.tungsten.opacity(0.18) : Color.white.opacity(0.04), in: Capsule())
+                        .overlay(Capsule().stroke(active ? ZReelTheme.tungsten.opacity(0.42) : ZReelTheme.hairline, lineWidth: 1))
+                        .foregroundStyle(active ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
                     }
-                    .buttonStyle(.plain)
 
+                    // Collections Menu
                     Menu {
-                        if state.collections.isEmpty {
-                            Button("先新建片单...") { showingNewCollectionPopover = true }
-                        } else {
+                        Button("全部影片") { state.selectedCollectionId = nil }
+                        if !state.collections.isEmpty {
+                            Divider()
                             ForEach(state.collections) { col in
-                                let included = col.mediaIds.contains(media.id)
-                                Button("\(included ? "✓ " : "")\(col.name)") {
-                                    state.toggleMedia(media, inCollection: col)
+                                let matchCount = col.isSmart
+                                    ? state.mediaItems.filter { col.matches($0) }.count
+                                    : col.mediaIds.count
+                                Button("\(col.isSmart ? "⚡ " : "")\(col.name) (\(matchCount))") {
+                                    state.selectedCollectionId = col.id
                                 }
                             }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "rectangle.stack.badge.plus")
-                            Text("加入片单")
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ZReelTheme.textPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
-                    Menu {
-                        ForEach([WatchStatus.wanted, .watching, .watched, .none], id: \.self) { status in
-                            Button(status.displayName) {
-                                state.setWatchStatus(status, for: media)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "bookmark")
-                            Text(media.activity.watchStatus == .none ? "标记状态" : media.activity.watchStatus.displayName)
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ZReelTheme.textPrimary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-
-                    Menu {
-                        Button("IMDb 免 Key 自动补全信息与海报") {
-                            Task { await state.enrichWithIMDb(for: media) }
-                        }
-                        Button("TMDB 刮削中文元数据与高清海报") {
-                            Task { await state.scrapeTMDB(for: media) }
-                        }
-                        Button("OMDb 同步烂番茄 & Metascore") {
-                            Task { await state.syncOMDbRatings(for: media) }
-                        }
-                        Button("豆瓣公开通道匹配 ID") {
-                            Task { await state.syncDoubanPublic(for: media) }
-                        }
                         Divider()
-                        Button("导出 Kodi / Jellyfin .nfo 文件...") {
-                            state.exportNFO(for: media)
-                        }
-                        Button("手动纠偏 / 绑定 IMDb 与豆瓣...") {
-                            state.rematchTargetMedia = media
-                        }
-                        Divider()
-                        Button("从内容库移除该影片", role: .destructive) {
-                            state.deleteMediaItem(media)
+                        Button("+ 新建片单 / 动态智能片单...") {
+                            showingNewCollectionPopover = true
                         }
                     } label: {
-                        HStack(spacing: 5) {
-                            if state.isScrapingTMDB {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "sparkles")
-                            }
-                            Text("评分与纠偏")
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ZReelTheme.textPrimary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                        let activeCol = state.collections.first { $0.id == state.selectedCollectionId }
+                        Label(activeCol?.name ?? "片单", systemImage: activeCol?.isSmart == true ? "sparkles.rectangle.stack" : "rectangle.stack")
+                            .font(.system(size: 11, weight: activeCol != nil ? .bold : .medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(activeCol != nil ? ZReelTheme.tungsten.opacity(0.18) : Color.white.opacity(0.04), in: Capsule())
+                            .overlay(Capsule().stroke(activeCol != nil ? ZReelTheme.tungsten.opacity(0.42) : ZReelTheme.hairline, lineWidth: 1))
+                            .foregroundStyle(activeCol != nil ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                }
-                .padding(.top, 4)
-
-                // TV Episodes Strip if TV series
-                if !media.episodes.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(media.episodes) { ep in
-                                Button {
-                                    state.activePlayingMedia = media
-                                    state.activeEpisodeList = media.episodes
-                                    state.playEpisode(ep)
-                                } label: {
-                                    Text(ep.codeLabel)
-                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 6))
-                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(ZReelTheme.tungsten.opacity(0.35), lineWidth: 1))
-                                        .foregroundStyle(ZReelTheme.tungsten)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
+                    .popover(isPresented: $showingNewCollectionPopover) {
+                        newCollectionPopoverContent
                     }
-                    .padding(.top, 4)
+
+                    if let person = state.activeDirectorFilter {
+                        Button {
+                            state.activeDirectorFilter = nil
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("影人：\(person)")
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4.5)
+                            .background(ZReelTheme.doubanGreen.opacity(0.18), in: Capsule())
+                            .foregroundStyle(ZReelTheme.doubanGreen)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(.vertical, 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Right: Source Cartridge Rack
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("片源卡带仓 · SOURCE CARTRIDGES")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundStyle(ZReelTheme.textMuted)
-                    Spacer()
-                    Text(state.engineConnected ? "librqbit 在线" : "本地直读")
-                        .font(.system(size: 10.5, design: .monospaced))
+            HStack(spacing: 7) {
+                Menu {
+                    ForEach(LibrarySortOrder.allCases) { order in
+                        Button("\(state.librarySortOrder == order ? "✓ " : "")\(order.rawValue)") {
+                            state.librarySortOrder = order
+                        }
+                    }
+                } label: {
+                    Label(state.librarySortOrder.rawValue, systemImage: "arrow.up.arrow.down")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Button {
+                    state.showingAddMagnetSheet = true
+                } label: {
+                    Label("添加磁力", systemImage: "plus.circle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(ZReelTheme.void)
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+
+                if showExpandedTools {
+                    Button {
+                        state.pickAndScanLocalDirectory()
+                    } label: {
+                        Label("扫描目录", systemImage: "folder.badge.plus")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
+                            .foregroundStyle(ZReelTheme.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+
+                    Button {
+                        Task { await state.syncIMDbOfflineDataset() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if state.isSyncingIMDb {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            Text(state.isSyncingIMDb
+                                 ? "同步 IMDb (\(state.imdbSyncProgressRows / 1000)k)"
+                                 : (state.imdbOfflineCount > 0 ? "IMDb \(state.imdbOfflineCount / 1000)k" : "IMDb 离线库"))
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(ZReelTheme.doubanGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.doubanGreen.opacity(0.35), lineWidth: 1))
                         .foregroundStyle(ZReelTheme.doubanGreen)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.isSyncingIMDb)
+                    .fixedSize()
                 }
 
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(media.sources) { source in
-                            sourceCartridge(media: media, source: source)
+                Menu {
+                    Button("扫描本地电影文件夹...") { state.pickAndScanLocalDirectory() }
+                    Button("导入豆瓣 / IMDb CSV 片单...") { state.pickAndImportRatingsCSV() }
+                    Button(state.imdbOfflineCount > 0 ? "更新 IMDb 离线评分库（当前 \(state.imdbOfflineCount / 1000)k）" : "同步 IMDb 离线评分库...") {
+                        Task { await state.syncIMDbOfflineDataset() }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 12.5))
+                        .frame(width: 26, height: 24)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("导入与片库工具")
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, hPad)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    private var newCollectionPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(newCollectionIsSmart ? "新建动态智能片单" : "新建自定义片单")
+                .font(.caption.bold())
+                .foregroundStyle(ZReelTheme.tungsten)
+            TextField("如：豆瓣 8.5+ 4K 珍藏", text: $newCollectionName)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 240)
+            Toggle("启用动态智能规则（自动收录符合条件影片）", isOn: $newCollectionIsSmart)
+                .toggleStyle(.switch)
+                .font(.caption)
+            if newCollectionIsSmart {
+                HStack {
+                    Text("豆瓣 ≥ \(String(format: "%.1f", smartMinDouban))")
+                        .font(.caption2.monospaced())
+                        .frame(width: 76, alignment: .leading)
+                    Slider(value: $smartMinDouban, in: 0...9.5, step: 0.5)
+                        .tint(ZReelTheme.tungsten)
+                }
+                Toggle("仅限 2160p (4K) 片源", isOn: $smartRequire4K)
+                    .font(.caption2)
+                Toggle("仅限已存本地硬盘片源", isOn: $smartRequireLocal)
+                    .font(.caption2)
+            }
+            HStack {
+                Spacer()
+                Button("创建") {
+                    if newCollectionIsSmart {
+                        let rule = SmartCollectionRule(
+                            minDoubanScore: smartMinDouban > 0 ? smartMinDouban : nil,
+                            resolution: smartRequire4K ? "2160p" : nil,
+                            sourceType: smartRequireLocal ? .localFile : nil
+                        )
+                        state.createSmartCollection(name: newCollectionName, rule: rule)
+                    } else {
+                        state.createCollection(name: newCollectionName)
+                    }
+                    newCollectionName = ""
+                    showingNewCollectionPopover = false
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(ZReelTheme.tungsten)
+                .foregroundStyle(ZReelTheme.void)
+            }
+        }
+        .padding(12)
+        .background(ZReelTheme.surface)
+    }
+
+    // MARK: - Editorial Darkroom Empty State
+
+    private func emptyStateView(width: CGFloat) -> some View {
+        let cardWidth = min(620, max(360, width - 48))
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 18) {
+                if state.mediaItems.isEmpty {
+                    VStack(spacing: 18) {
+                        ZStack {
+                            Circle()
+                                .fill(ZReelTheme.tungsten.opacity(0.12))
+                                .frame(width: 68, height: 68)
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 30, weight: .semibold))
+                                .foregroundStyle(ZReelTheme.tungsten)
+                        }
+
+                        VStack(spacing: 6) {
+                            Text("私人胶片暗房已就绪")
+                                .font(.system(size: 24, weight: .bold, design: .serif))
+                                .foregroundStyle(ZReelTheme.textPrimary)
+                            Text("粘贴磁力链接或 40 位 InfoHash，ZReel 自动清洗片名、直连 IMDb 补全海报/演职员/评分并归档入库")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(ZReelTheme.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+
+                        // 3-step pipeline strip
+                        HStack(spacing: 10) {
+                            workflowPill("01", "粘贴磁力 / 种子")
+                            Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(ZReelTheme.textMuted)
+                            workflowPill("02", "自动匹配 IMDb")
+                            Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(ZReelTheme.textMuted)
+                            workflowPill("03", "入库 / 边下边播")
+                        }
+
+                        HStack(spacing: 8) {
+                            TextField("粘贴 magnet:?xt=urn:btih:... 或 40 位 InfoHash", text: $inlineMagnetInput)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(ZReelTheme.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(ZReelTheme.void, in: RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                                .onSubmit {
+                                    let raw = inlineMagnetInput
+                                    inlineMagnetInput = ""
+                                    Task { await state.ingestMagnetToLibrary(raw, autoPlay: false) }
+                                }
+
+                            Button {
+                                let raw = inlineMagnetInput
+                                inlineMagnetInput = ""
+                                Task { await state.ingestMagnetToLibrary(raw, autoPlay: false) }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if state.isIngestingMagnet {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "sparkles")
+                                    }
+                                    Text(state.isIngestingMagnet ? "匹配中..." : "匹配 IMDb 入库")
+                                }
+                                .font(.system(size: 12.5, weight: .bold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
+                                .foregroundStyle(ZReelTheme.void)
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                            .disabled(inlineMagnetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isIngestingMagnet)
+                        }
+
+                        if state.isIngestingMagnet && !state.ingestStatusMessage.isEmpty {
+                            Text(state.ingestStatusMessage)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(ZReelTheme.tungsten)
+                        }
+
+                        FlowLayout(spacing: 8, rowSpacing: 8) {
+                            quickEmptyAction("粘贴剪贴板磁力", icon: "doc.on.clipboard") {
+                                if let raw = NSPasteboard.general.string(forType: .string) {
+                                    inlineMagnetInput = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                                }
+                            }
+                            quickEmptyAction("打开高级磁力弹窗", icon: "plus.circle") {
+                                state.showingAddMagnetSheet = true
+                            }
+                            quickEmptyAction("扫描本地电影文件夹", icon: "folder.badge.plus") {
+                                state.pickAndScanLocalDirectory()
+                            }
+                            quickEmptyAction("前往磁力猎手浏览器", icon: "safari") {
+                                state.activeSpace = .browser
+                            }
+                        }
+                    }
+                    .padding(28)
+                    .frame(width: cardWidth)
+                    .background(ZReelTheme.surface.opacity(0.82), in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+                } else {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 38))
+                        .foregroundStyle(ZReelTheme.textMuted)
+                    Text("当前筛选条件下暂无影片")
+                        .font(.headline)
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                    Button("查看全部藏片") {
+                        state.selectedCollectionId = nil
+                        state.activeDirectorFilter = nil
+                        state.libraryFilter = .all
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 420)
+            .padding(.vertical, 28)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func workflowPill(_ num: String, _ text: String) -> some View {
+        HStack(spacing: 5) {
+            Text(num)
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(ZReelTheme.tungsten)
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ZReelTheme.textSecondary)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Color.white.opacity(0.04), in: Capsule())
+        .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
+    }
+
+    private func quickEmptyAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(ZReelTheme.textSecondary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6.5)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Fully Responsive Hero Focus Stage
+
+    private func heroFocusStage(_ media: MediaItem, width: CGFloat, height: CGFloat, hPad: CGFloat) -> some View {
+        let isWide = width >= 1080
+        let posterW = min(186, max(128, width * (isWide ? 0.145 : 0.18)))
+        let posterH = posterW * 1.48
+        let rackWidth = min(380, max(280, width * 0.29))
+
+        return ScrollView(.vertical, showsIndicators: false) {
+            Group {
+                if isWide {
+                    HStack(alignment: .top, spacing: 24) {
+                        posterCard(media, width: posterW, height: posterH)
+                        editorialDetailsColumn(media, titleSize: width >= 1260 ? 34 : 28)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        sourceCartridgeRack(media, maxListHeight: max(200, height * 0.34))
+                            .frame(width: rackWidth)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack(alignment: .top, spacing: 18) {
+                            posterCard(media, width: posterW, height: posterH)
+                            editorialDetailsColumn(media, titleSize: 26)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        sourceCartridgeRack(media, maxListHeight: 220)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .padding(.horizontal, hPad)
+            .padding(.vertical, 14)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func editorialDetailsColumn(_ media: MediaItem, titleSize: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            FlowLayout(spacing: 6, rowSpacing: 6) {
+                badge("已入库 · \(media.sources.count) 源", color: ZReelTheme.doubanGreen)
+                if let first = media.sources.first {
+                    badge("\(first.resolution) \(first.dynamicRange)", color: ZReelTheme.dolbySilver, mono: true)
+                    badge(first.audioCodec, color: ZReelTheme.dolbySilver, mono: true)
+                }
+                if media.activity.watchStatus != .none {
+                    badge(media.activity.watchStatus.displayName, color: ZReelTheme.tungsten)
+                }
+                if media.needsManualReview {
+                    Button {
+                        state.rematchTargetMedia = media
+                    } label: {
+                        badge("待确认 \(media.matchConfidence)% · 点此纠偏", color: .orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text(media.title)
+                .font(.system(size: titleSize, weight: .bold, design: .serif))
+                .foregroundStyle(ZReelTheme.textPrimary)
+                .lineLimit(2)
+
+            FlowLayout(spacing: 6, rowSpacing: 4) {
+                Text("\(media.originalTitle)\(media.originalTitle.isEmpty ? "" : " · ")\(media.releaseYear) · \(media.runtimeMinutes) MIN")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                if !media.director.isEmpty {
+                    Button("· 导演 \(media.director)") {
+                        state.activeDirectorFilter = (state.activeDirectorFilter == media.director) ? nil : media.director
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ZReelTheme.tungsten)
+                    .help("点击筛选该导演的全部藏片")
+                }
+            }
+
+            if !media.cast.isEmpty {
+                FlowLayout(spacing: 6, rowSpacing: 5) {
+                    Text("主演")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ZReelTheme.textMuted)
+                        .padding(.vertical, 2)
+                    ForEach(media.cast.prefix(5), id: \.self) { actor in
+                        let selected = state.activeDirectorFilter == actor
+                        Button(actor) {
+                            state.activeDirectorFilter = selected ? nil : actor
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(selected ? ZReelTheme.tungsten.opacity(0.22) : Color.white.opacity(0.05), in: Capsule())
+                        .foregroundStyle(selected ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+                        .help("点击反查「\(actor)」参演的全部片库藏片")
+                    }
+                }
+            }
+
+            triRatingTicket(media)
+
+            if !media.overview.isEmpty {
+                Text(media.overview)
+                    .font(.system(size: 12.5))
+                    .lineSpacing(4)
+                    .foregroundStyle(ZReelTheme.textSecondary)
+                    .lineLimit(3)
+                    .frame(maxWidth: 560, alignment: .leading)
+            }
+
+            FlowLayout(spacing: 8, rowSpacing: 8) {
+                Button {
+                    state.play(media: media)
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "play.fill")
+                        Text(media.activity.formattedProgress.map { "继续播放 \($0)" } ?? "立即放映")
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(ZReelTheme.void)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8.5)
+                    .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    state.toggleFavorite(for: media)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: media.activity.isFavorite ? "star.fill" : "star")
+                        Text(media.activity.isFavorite ? "已收藏" : "收藏")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(media.activity.isFavorite ? ZReelTheme.tungsten : ZReelTheme.textPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(media.activity.isFavorite ? ZReelTheme.tungsten.opacity(0.16) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(media.activity.isFavorite ? ZReelTheme.tungsten.opacity(0.5) : ZReelTheme.hairlineHi, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    state.editingNotesMedia = media
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: media.activity.notes.isEmpty ? "square.and.pencil" : "text.quote")
+                        Text(media.activity.notes.isEmpty ? "写笔记" : "影评")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(media.activity.notes.isEmpty ? ZReelTheme.textPrimary : ZReelTheme.tungsten)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    if state.collections.filter({ !$0.isSmart }).isEmpty {
+                        Button("先新建片单...") { showingNewCollectionPopover = true }
+                    } else {
+                        ForEach(state.collections.filter { !$0.isSmart }) { col in
+                            let included = col.mediaIds.contains(media.id)
+                            Button("\(included ? "✓ " : "")\(col.name)") {
+                                state.toggleMedia(media, inCollection: col)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "rectangle.stack.badge.plus")
+                        Text("加入片单")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Menu {
+                    ForEach([WatchStatus.wanted, .watching, .watched, .none], id: \.self) { status in
+                        Button(status.displayName) {
+                            state.setWatchStatus(status, for: media)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bookmark")
+                        Text(media.activity.watchStatus == .none ? "标记状态" : media.activity.watchStatus.displayName)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Menu {
+                    Button("IMDb 免 Key 自动补全信息与海报") {
+                        Task { await state.enrichWithIMDb(for: media) }
+                    }
+                    Button("TMDB 刮削中文元数据与高清海报") {
+                        Task { await state.scrapeTMDB(for: media) }
+                    }
+                    Button("OMDb 同步烂番茄 & Metascore") {
+                        Task { await state.syncOMDbRatings(for: media) }
+                    }
+                    Button("豆瓣公开通道匹配 ID") {
+                        Task { await state.syncDoubanPublic(for: media) }
+                    }
+                    Divider()
+                    Button("导出 Kodi / Jellyfin .nfo 文件...") {
+                        state.exportNFO(for: media)
+                    }
+                    Button("手动纠偏 / 绑定 IMDb 与豆瓣...") {
+                        state.rematchTargetMedia = media
+                    }
+                    Divider()
+                    Button("从内容库移除该影片", role: .destructive) {
+                        state.deleteMediaItem(media)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if state.isScrapingTMDB {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles")
+                        }
+                        Text("评分与纠偏")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+            .padding(.top, 4)
+
+            if !media.episodes.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(media.episodes) { ep in
+                            Button {
+                                state.activePlayingMedia = media
+                                state.activeEpisodeList = media.episodes
+                                state.playEpisode(ep)
+                            } label: {
+                                Text(ep.codeLabel)
+                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(ZReelTheme.tungsten.opacity(0.35), lineWidth: 1))
+                                    .foregroundStyle(ZReelTheme.tungsten)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-                .frame(maxHeight: 240)
+                .padding(.top, 2)
             }
-            .frame(width: 380)
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func sourceCartridgeRack(_ media: MediaItem, maxListHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("片源卡带仓 · \(media.sources.count) 源")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(ZReelTheme.textMuted)
+                Spacer()
+                Text(state.engineConnected ? "librqbit 在线" : "本地直读")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(ZReelTheme.doubanGreen)
+            }
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(media.sources) { source in
+                        sourceCartridge(media: media, source: source)
+                    }
+                }
+            }
+            .frame(maxHeight: maxListHeight)
+        }
     }
 
     private func posterCard(_ media: MediaItem, width: CGFloat, height: CGFloat) -> some View {
@@ -632,9 +737,9 @@ struct LibrarySpaceView: View {
     }
 
     private func triRatingTicket(_ media: MediaItem) -> some View {
-        HStack(spacing: 0) {
+        FlowLayout(spacing: 8, rowSpacing: 6) {
             if let imdb = media.imdbRating {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Text("IMDb")
                         .font(.system(size: 10, weight: .black))
                         .padding(.horizontal, 5)
@@ -642,19 +747,21 @@ struct LibrarySpaceView: View {
                         .background(ZReelTheme.tungsten, in: RoundedRectangle(cornerRadius: 3))
                         .foregroundStyle(ZReelTheme.void)
                     Text(String(format: "%.1f", imdb.score))
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                    Text(imdb.formattedVotes)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.textMuted)
+                        .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                    if imdb.voteCount > 0 {
+                        Text(imdb.formattedVotes)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(ZReelTheme.textMuted)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-
-                Divider().frame(height: 22).overlay(ZReelTheme.hairlineHi)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(ZReelTheme.cartridge.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
             }
 
             if let douban = media.doubanRating {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Text("豆瓣")
                         .font(.system(size: 10, weight: .black))
                         .padding(.horizontal, 5)
@@ -662,15 +769,17 @@ struct LibrarySpaceView: View {
                         .background(ZReelTheme.doubanGreen, in: RoundedRectangle(cornerRadius: 3))
                         .foregroundStyle(ZReelTheme.void)
                     Text(String(format: "%.1f", douban.score))
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                    Text(douban.formattedVotes)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(ZReelTheme.textMuted)
+                        .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                    if douban.voteCount > 0 {
+                        Text(douban.formattedVotes)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(ZReelTheme.textMuted)
+                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-
-                Divider().frame(height: 22).overlay(ZReelTheme.hairlineHi)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(ZReelTheme.cartridge.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
             }
 
             if let rt = media.rottenTomatoesRating {
@@ -682,12 +791,12 @@ struct LibrarySpaceView: View {
                         .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 3))
                         .foregroundStyle(.white)
                     Text("\(Int(rt.score))%")
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-
-                Divider().frame(height: 22).overlay(ZReelTheme.hairlineHi)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(ZReelTheme.cartridge.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
             }
 
             if let meta = media.metacriticRating {
@@ -699,12 +808,12 @@ struct LibrarySpaceView: View {
                         .background(Color.blue.opacity(0.78), in: RoundedRectangle(cornerRadius: 3))
                         .foregroundStyle(.white)
                     Text("\(Int(meta.score))")
-                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-
-                Divider().frame(height: 22).overlay(ZReelTheme.hairlineHi)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(ZReelTheme.cartridge.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
             }
 
             HStack(spacing: 4) {
@@ -722,22 +831,23 @@ struct LibrarySpaceView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(ZReelTheme.cartridge.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
         }
-        .background(ZReelTheme.cartridge.opacity(0.9), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.hairlineHi, lineWidth: 1))
     }
 
     private func sourceCartridge(media: MediaItem, source: MediaSource) -> some View {
         let isLocal = source.sourceType == .localFile
         let localExists = isLocal ? (state.sourceAvailabilityMap[source.uri] ?? source.isAvailable) : true
         let badgeColor = isLocal ? (localExists ? ZReelTheme.doubanGreen : Color.orange) : ZReelTheme.tungsten
+        let isHovered = hoveredSourceId == source.id
 
         return Button {
             state.play(media: media, source: source)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(badgeColor.opacity(0.14))
                     .frame(width: 34, height: 34)
@@ -751,47 +861,75 @@ struct LibrarySpaceView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(source.displayName)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(ZReelTheme.textPrimary)
                             .lineLimit(1)
-                        Text(isLocal ? (localExists ? "● 本地就绪" : "● 磁盘离线") : "● 边下边播")
-                            .font(.system(size: 10, design: .monospaced))
+                        Text(isLocal ? (localExists ? "● 就绪" : "● 离线") : "● 磁力流")
+                            .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(badgeColor)
                     }
                     Text(source.technicalSummary)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(ZReelTheme.textSecondary)
                         .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Text(isLocal ? "▶ 播放" : "▶ 秒播")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(ZReelTheme.tungsten)
+                    .foregroundStyle(isHovered ? ZReelTheme.void : ZReelTheme.tungsten)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(ZReelTheme.tungsten.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.tungsten.opacity(0.4), lineWidth: 1))
+                    .background(isHovered ? ZReelTheme.tungsten : ZReelTheme.tungsten.opacity(0.15), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.tungsten.opacity(0.45), lineWidth: 1))
             }
-            .padding(11)
-            .background(ZReelTheme.cartridge.opacity(0.86), in: RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11).stroke(ZReelTheme.hairline, lineWidth: 1))
+            .padding(10)
+            .background(isHovered ? ZReelTheme.cartridge : ZReelTheme.cartridge.opacity(0.84), in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(isHovered ? ZReelTheme.tungsten.opacity(0.48) : ZReelTheme.hairline, lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.14)) {
+                hoveredSourceId = inside ? source.id : nil
+            }
+        }
+        .contextMenu {
+            Button("复制片源地址") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(source.uri, forType: .string)
+                state.showToast("已复制片源地址")
+            }
+            if isLocal && localExists {
+                Button("在 Finder 中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: source.uri)])
+                }
+            }
+        }
     }
 
-    private var gridView: some View {
+    // MARK: - Responsive Grid & Timeline Views
+
+    private func gridView(hPad: CGFloat) -> some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 158, maximum: 184), spacing: 16)], spacing: 18) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 152, maximum: 192), spacing: 18)], spacing: 20) {
                 ForEach(state.filteredMediaItems) { item in
+                    let hovered = hoveredGridId == item.id
                     Button {
                         state.selectedMediaId = item.id
                         state.libraryViewStyle = .lightTable
                     } label: {
                         VStack(alignment: .leading, spacing: 7) {
-                            CachedPosterView(media: item, width: 158, height: 228, cornerRadius: 10)
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(item.id == state.selectedMedia?.id ? ZReelTheme.tungsten : ZReelTheme.hairline, lineWidth: 1.2))
+                            CachedPosterView(media: item, width: 156, height: 226, cornerRadius: 10)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(
+                                            hovered || item.id == state.selectedMedia?.id ? ZReelTheme.tungsten : ZReelTheme.hairline,
+                                            lineWidth: hovered ? 1.6 : 1.1
+                                        )
+                                )
+                                .scaleEffect(hovered ? 1.02 : 1.0)
+                                .shadow(color: hovered ? Color(hex: item.accentHex).opacity(0.35) : .clear, radius: 14, y: 6)
                             Text(item.title)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(ZReelTheme.textPrimary)
@@ -810,48 +948,53 @@ struct LibrarySpaceView: View {
                             }
                             .font(.system(size: 10, design: .monospaced))
                         }
-                        .frame(width: 158, alignment: .leading)
+                        .frame(width: 156, alignment: .leading)
                     }
                     .buttonStyle(.plain)
+                    .onHover { inside in
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            hoveredGridId = inside ? item.id : nil
+                        }
+                    }
                 }
             }
-            .padding(28)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, 20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var timelineView: some View {
+    private func timelineView(hPad: CGFloat) -> some View {
         let grouped = Dictionary(grouping: state.filteredMediaItems, by: \.releaseYear)
         let years = grouped.keys.sorted(by: >)
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ForEach(years, id: \.self) { year in
-                    HStack(alignment: .top, spacing: 20) {
+                    HStack(alignment: .top, spacing: 18) {
                         Text(String(year))
-                            .font(.system(size: 22, weight: .bold, design: .monospaced))
+                            .font(.system(size: 20, weight: .bold, design: .monospaced))
                             .foregroundStyle(ZReelTheme.tungsten)
-                            .frame(width: 72, alignment: .leading)
+                            .frame(width: 66, alignment: .leading)
 
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
                             ForEach(grouped[year] ?? []) { item in
                                 Button {
                                     state.selectedMediaId = item.id
                                     state.libraryViewStyle = .lightTable
                                 } label: {
                                     HStack(spacing: 12) {
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(Color(hex: item.accentHex).opacity(0.45))
-                                            .frame(width: 44, height: 60)
-                                            .overlay(Text(item.frameCode).font(.caption2.monospaced()).foregroundStyle(.white))
+                                        CachedPosterView(media: item, width: 44, height: 62, cornerRadius: 6, showEditorialFallback: false)
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(item.title)
-                                                .font(.system(size: 14, weight: .semibold))
+                                                .font(.system(size: 13.5, weight: .semibold))
                                                 .foregroundStyle(ZReelTheme.textPrimary)
-                                            Text("\(item.originalTitle) · \(item.sources.count) 源")
-                                                .font(.system(size: 11, design: .monospaced))
+                                                .lineLimit(1)
+                                            Text("\(item.originalTitle)\(item.originalTitle.isEmpty ? "" : " · ")\(item.sources.count) 源")
+                                                .font(.system(size: 10.5, design: .monospaced))
                                                 .foregroundStyle(ZReelTheme.textSecondary)
                                                 .lineLimit(1)
                                         }
-                                        Spacer()
+                                        Spacer(minLength: 0)
                                     }
                                     .padding(10)
                                     .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 10))
@@ -864,15 +1007,21 @@ struct LibrarySpaceView: View {
                     Divider().overlay(ZReelTheme.hairline)
                 }
             }
-            .padding(28)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, 20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var filmstripDock: some View {
-        VStack(spacing: 10) {
+    // MARK: - Adaptive 35mm Filmstrip Dock
+
+    private func filmstripDock(compact: Bool, hPad: CGFloat) -> some View {
+        let thumbW: CGFloat = compact ? 48 : 56
+        let thumbH: CGFloat = compact ? 68 : 80
+        return VStack(spacing: 8) {
             HStack {
                 Text("35MM 胶片导览带 · \(state.filteredMediaItems.count) / \(state.mediaItems.count) 部藏片")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ZReelTheme.textSecondary)
                 Spacer()
                 HStack(spacing: 3) {
@@ -882,7 +1031,7 @@ struct LibrarySpaceView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .background(state.libraryViewStyle == style ? Color.white.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
                         .foregroundStyle(state.libraryViewStyle == style ? ZReelTheme.textPrimary : ZReelTheme.textSecondary)
@@ -892,24 +1041,24 @@ struct LibrarySpaceView: View {
                 .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             }
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 SprocketStrip()
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 12) {
+                    LazyHStack(spacing: 10) {
                         ForEach(state.filteredMediaItems) { item in
                             let selected = item.id == state.selectedMedia?.id
                             Button {
                                 state.selectedMediaId = item.id
                             } label: {
                                 HStack(spacing: 10) {
-                                    CachedPosterView(media: item, width: 58, height: 84, cornerRadius: 6, showEditorialFallback: false)
+                                    CachedPosterView(media: item, width: thumbW, height: thumbH, cornerRadius: 6, showEditorialFallback: false)
 
-                                    VStack(alignment: .leading, spacing: 6) {
+                                    VStack(alignment: .leading, spacing: 5) {
                                         Text("\(item.releaseYear) · \(item.sources.count) 源")
                                             .font(.system(size: 10, design: .monospaced))
                                             .foregroundStyle(ZReelTheme.textMuted)
                                         Text(item.title)
-                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(ZReelTheme.textPrimary)
                                             .lineLimit(1)
                                         HStack(spacing: 8) {
@@ -922,12 +1071,12 @@ struct LibrarySpaceView: View {
                                                     .foregroundStyle(ZReelTheme.doubanGreen)
                                             }
                                         }
-                                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                                     }
                                     Spacer(minLength: 0)
                                 }
-                                .padding(8)
-                                .frame(width: 248)
+                                .padding(7)
+                                .frame(width: compact ? 220 : 244)
                                 .background(ZReelTheme.cartridge, in: RoundedRectangle(cornerRadius: 9))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 9)
@@ -941,13 +1090,13 @@ struct LibrarySpaceView: View {
                 }
                 SprocketStrip()
             }
-            .padding(10)
+            .padding(8)
             .background(ZReelTheme.surface.opacity(0.92), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(ZReelTheme.hairline, lineWidth: 1))
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, hPad)
+        .padding(.bottom, 14)
+        .padding(.top, 6)
     }
 
     private func badge(_ text: String, color: Color, mono: Bool = false) -> some View {

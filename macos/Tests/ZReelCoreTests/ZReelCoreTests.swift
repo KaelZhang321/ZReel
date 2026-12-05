@@ -797,6 +797,32 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(list[0], "udp://tracker.opentrackr.org:1337/announce")
     }
 
+    func testDatabaseMigrationV6PurgesLegacyDemoSeedsWhileKeepingRealUserMedia() throws {
+        let tmpPath = NSTemporaryDirectory() + "zreel-mig-v6-\(UUID().uuidString).sqlite"
+        defer { try? FileManager.default.removeItem(atPath: tmpPath) }
+
+        do {
+            let db = try LibraryDatabase(path: tmpPath)
+            try db.seedDemoLibraryIfEmpty()
+            // Also insert a real user-added movie
+            let realItem = MediaItem(
+                id: "imdb-tt0133093",
+                title: "The Matrix",
+                releaseYear: 1999,
+                imdbId: "tt0133093",
+                sources: [MediaSource(mediaId: "imdb-tt0133093", sourceType: .magnet, displayName: "4K", uri: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+            )
+            try db.upsertMediaItem(realItem)
+            // Roll back user_version to 5 to simulate upgrading an existing database from v1.5
+            try db.exec("PRAGMA user_version = 5;")
+        }
+
+        // Re-open triggers migration v6 automatically
+        let upgraded = try LibraryDatabase(path: tmpPath)
+        let remaining = try upgraded.fetchAllMedia()
+        XCTAssertEqual(remaining.map(\.id), ["imdb-tt0133093"])
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

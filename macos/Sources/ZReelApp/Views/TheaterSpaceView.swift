@@ -117,15 +117,20 @@ struct TheaterSpaceView: View {
     @State private var pipBox = PiPControllerBox()
 
     var body: some View {
-        HStack(spacing: 0) {
-            theaterCanvas
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        GeometryReader { geo in
+            let w = geo.size.width
+            let inspectorWidth = min(326, max(252, w * 0.28))
+            HStack(spacing: 0) {
+                theaterCanvas(canvasWidth: state.showingInspector ? (w - inspectorWidth) : w)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if state.showingInspector {
-                Divider().overlay(ZReelTheme.hairlineHi)
-                TheaterInspectorView(state: state, activeTab: $activeTab)
-                    .frame(width: 326)
+                if state.showingInspector {
+                    Divider().overlay(ZReelTheme.hairlineHi)
+                    TheaterInspectorView(state: state, activeTab: $activeTab)
+                        .frame(width: inspectorWidth)
+                }
             }
+            .frame(width: w, height: geo.size.height)
         }
         .background(Color(hex: "#040507"))
         .focusable()
@@ -143,7 +148,7 @@ struct TheaterSpaceView: View {
         }
     }
 
-    private var theaterCanvas: some View {
+    private func theaterCanvas(canvasWidth: CGFloat) -> some View {
         let media = state.activePlayingMedia ?? state.selectedMedia
         let accent = Color(hex: media?.accentHex ?? "#E8A849")
         let snap = state.playerSnapshot
@@ -341,9 +346,9 @@ struct TheaterSpaceView: View {
                 }
 
                 // Floating Cockpit HUD
-                floatingCockpit
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 16)
+                floatingCockpit(canvasWidth: canvasWidth)
+                    .padding(.horizontal, canvasWidth < 720 ? 10 : 18)
+                    .padding(.bottom, 14)
             }
         }
     }
@@ -372,8 +377,9 @@ struct TheaterSpaceView: View {
         }
     }
 
-    private var floatingCockpit: some View {
+    private func floatingCockpit(canvasWidth: CGFloat) -> some View {
         let snap = state.playerSnapshot
+        let compact = canvasWidth < 740
         return VStack(spacing: 10) {
             HStack {
                 Text("\(formatSeconds(snap.currentTime)) / \(formatSeconds(snap.duration))")
@@ -489,12 +495,14 @@ struct TheaterSpaceView: View {
                         ),
                         in: 0...200
                     )
-                    .frame(width: 82)
+                    .frame(width: compact ? 58 : 82)
                     .tint(state.volumePercent > 100 ? .red : ZReelTheme.tungsten)
-                    Text("\(Int(state.volumePercent))%")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(state.volumePercent > 100 ? .red : ZReelTheme.tungsten)
-                        .frame(width: 36, alignment: .leading)
+                    if !compact {
+                        Text("\(Int(state.volumePercent))%")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(state.volumePercent > 100 ? .red : ZReelTheme.tungsten)
+                            .frame(width: 36, alignment: .leading)
+                    }
                 }
 
                 Spacer()

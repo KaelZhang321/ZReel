@@ -21,63 +21,86 @@ struct ContentView: View {
     @State private var miniStageDragOffset: CGSize = .zero
 
     var body: some View {
-        ZStack {
-            ZReelTheme.void.ignoresSafeArea()
+        GeometryReader { windowGeo in
+            let winWidth = windowGeo.size.width
+            ZStack {
+                ZReelTheme.void.ignoresSafeArea()
 
-            // Ambient Cinema Glow synced to selected movie accent
-            ambientGlowLayer
-                .ignoresSafeArea()
-                .animation(.easeOut(duration: 0.45), value: state.selectedMedia?.accentHex)
+                // Ambient Cinema Glow synced to selected movie accent
+                ambientGlowLayer
+                    .ignoresSafeArea()
+                    .animation(.easeOut(duration: 0.45), value: state.selectedMedia?.accentHex)
 
-            VStack(spacing: 0) {
-                topCommandBar
+                VStack(spacing: 0) {
+                    topCommandBar(windowWidth: winWidth)
 
-                ZStack {
-                    switch state.activeSpace {
-                    case .library:
-                        LibrarySpaceView(state: state)
-                    case .browser:
-                        BrowserSpaceView(state: state)
-                    case .theater:
-                        TheaterSpaceView(state: state)
+                    ZStack {
+                        switch state.activeSpace {
+                        case .library:
+                            LibrarySpaceView(state: state)
+                        case .browser:
+                            BrowserSpaceView(state: state)
+                        case .theater:
+                            TheaterSpaceView(state: state)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
 
-            if state.showMiniStage {
-                miniStageOverlay
-            }
+                if state.showMiniStage {
+                    miniStageOverlay
+                }
 
-            if state.showingOmniCommand {
-                omniCommandOverlay
-            }
+                if state.showingOmniCommand {
+                    omniCommandOverlay(windowWidth: winWidth)
+                }
 
-            if let toast = state.toastMessage {
-                VStack {
-                    Spacer()
-                    Text(toast)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(ZReelTheme.textPrimary)
+                if state.isIngestingMagnet && !state.showingAddMagnetSheet {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).tint(ZReelTheme.tungsten)
+                            Text(state.ingestStatusMessage.isEmpty ? "正在解析磁力并匹配 IMDb..." : state.ingestStatusMessage)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(ZReelTheme.textPrimary)
+                        }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
-                        .background(ZReelTheme.cartridge.opacity(0.95), in: Capsule())
-                        .overlay(Capsule().stroke(ZReelTheme.tungsten.opacity(0.45), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.45), radius: 14)
-                        .padding(.bottom, 22)
+                        .background(ZReelTheme.cartridge.opacity(0.96), in: Capsule())
+                        .overlay(Capsule().stroke(ZReelTheme.tungsten.opacity(0.55), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.5), radius: 14)
+                        .padding(.bottom, state.toastMessage == nil ? 22 : 66)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
 
-            if state.isAppLocked {
-                appLockOverlay
-            }
+                if let toast = state.toastMessage {
+                    VStack {
+                        Spacer()
+                        Text(toast)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(ZReelTheme.textPrimary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(ZReelTheme.cartridge.opacity(0.95), in: Capsule())
+                            .overlay(Capsule().stroke(ZReelTheme.tungsten.opacity(0.45), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.45), radius: 14)
+                            .padding(.bottom, 22)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
 
-            if !state.hasAcceptedCompliance {
-                ComplianceGateOverlay {
-                    state.hasAcceptedCompliance = true
+                if state.isAppLocked {
+                    appLockOverlay
+                }
+
+                if !state.hasAcceptedCompliance {
+                    ComplianceGateOverlay {
+                        state.hasAcceptedCompliance = true
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.activeSpace)
         .animation(.easeInOut(duration: 0.2), value: state.toastMessage)
@@ -151,10 +174,12 @@ struct ContentView: View {
         }
     }
 
-    private var topCommandBar: some View {
-        HStack(spacing: 14) {
+    private func topCommandBar(windowWidth: CGFloat) -> some View {
+        let showFullOmni = windowWidth >= 1060
+        let showEngineLabel = windowWidth >= 940
+        return HStack(spacing: 10) {
             // Leave breathing room for macOS window traffic lights
-            Spacer().frame(width: 68)
+            Spacer().frame(width: 64)
 
             HStack(spacing: 7) {
                 RoundedRectangle(cornerRadius: 5)
@@ -165,13 +190,16 @@ struct ContentView: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(ZReelTheme.void)
                     )
-                Text("ZREEL")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .tracking(1.6)
-                    .foregroundStyle(ZReelTheme.textPrimary)
+                if windowWidth >= 900 {
+                    Text("ZREEL")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .tracking(1.6)
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                }
             }
+            .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 6)
 
             // 3-Mode Spatial Switcher
             HStack(spacing: 2) {
@@ -194,7 +222,7 @@ struct ContentView: View {
                                     .foregroundStyle(ZReelTheme.doubanGreen)
                             }
                         }
-                        .padding(.horizontal, 13)
+                        .padding(.horizontal, windowWidth >= 980 ? 13 : 10)
                         .padding(.vertical, 6)
                         .background(isActive ? ZReelTheme.tungsten.opacity(0.18) : .clear, in: Capsule())
                         .overlay(Capsule().stroke(isActive ? ZReelTheme.tungsten.opacity(0.42) : .clear, lineWidth: 1))
@@ -206,18 +234,23 @@ struct ContentView: View {
             .padding(3)
             .background(Color.white.opacity(0.05), in: Capsule())
             .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
+            .fixedSize()
+            .layoutPriority(2)
 
-            Spacer()
+            Spacer(minLength: 6)
 
             // Omni-Magnet Pill trigger
             Button {
                 state.showingOmniCommand = true
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
-                    Text("搜片 / 粘磁力 / 输网址")
-                        .font(.system(size: 11.5))
+                    if showFullOmni {
+                        Text("搜片 / 粘磁力 / 输网址")
+                            .font(.system(size: 11.5))
+                            .lineLimit(1)
+                    }
                     Text("⌘K")
                         .font(.system(size: 10, design: .monospaced))
                         .padding(.horizontal, 5)
@@ -225,13 +258,14 @@ struct ContentView: View {
                         .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
                         .foregroundStyle(ZReelTheme.textPrimary)
                 }
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
                 .background(Color.white.opacity(0.05), in: Capsule())
                 .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
                 .foregroundStyle(ZReelTheme.textSecondary)
             }
             .buttonStyle(.plain)
+            .fixedSize()
 
             if state.appLockEnabled {
                 Button {
@@ -265,6 +299,7 @@ struct ContentView: View {
                 .foregroundStyle(state.activeTorrents.isEmpty ? ZReelTheme.textSecondary : ZReelTheme.doubanGreen)
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help("传输队列与缓存管理")
 
             // Sidecar pulse chip (click to open console/settings)
@@ -275,9 +310,12 @@ struct ContentView: View {
                     Circle()
                         .fill(state.engineConnected ? ZReelTheme.doubanGreen : Color.orange)
                         .frame(width: 6, height: 6)
-                    Text(state.engineSpeedText)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(state.engineConnected ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)
+                    if showEngineLabel {
+                        Text(state.engineSpeedText)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(state.engineConnected ? ZReelTheme.doubanGreen : ZReelTheme.tungsten)
+                            .lineLimit(1)
+                    }
                     Image(systemName: "gearshape.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(ZReelTheme.textSecondary)
@@ -288,8 +326,9 @@ struct ContentView: View {
                 .overlay(Capsule().stroke(ZReelTheme.hairline, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .fixedSize()
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .frame(height: 48)
         .background(ZReelTheme.void.opacity(0.76))
         .overlay(alignment: .bottom) {
@@ -386,7 +425,7 @@ struct ContentView: View {
         }
     }
 
-    private var omniCommandOverlay: some View {
+    private func omniCommandOverlay(windowWidth: CGFloat) -> some View {
         ZStack(alignment: .top) {
             Color.black.opacity(0.62)
                 .ignoresSafeArea()
@@ -540,7 +579,7 @@ struct ContentView: View {
                 }
                 .padding(12)
             }
-            .frame(width: 560)
+            .frame(width: min(560, max(360, windowWidth - 48)))
             .background(ZReelTheme.surface.opacity(0.97), in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZReelTheme.tungsten.opacity(0.4), lineWidth: 1))
             .shadow(color: .black.opacity(0.75), radius: 36)

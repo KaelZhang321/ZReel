@@ -229,8 +229,24 @@ public final class LibraryDatabase: @unchecked Sendable {
             try? exec("ALTER TABLE media_items ADD COLUMN backdrop_url TEXT;")
             try? exec("ALTER TABLE media_items ADD COLUMN match_confidence INTEGER NOT NULL DEFAULT 100;")
         }
-        if currentVersion < 5 {
-            try exec("PRAGMA user_version = 5;")
+        if currentVersion < 6 {
+            // One-time cleanup of legacy v0.5–v1.5 demo seed entries while preserving all real user media & IMDb offline index
+            try? exec("""
+            DELETE FROM media_items
+            WHERE id IN ('dune-part-two-2024', 'blade-runner-2049', 'oppenheimer-2023', 'interstellar-2014')
+              AND id IN (
+                  SELECT media_id FROM media_sources
+                  WHERE uri LIKE '/Volumes/CinemaSSD/%'
+                     OR info_hash IN (
+                         '8a7f2c91e34a8a7f2c91e34a8a7f2c91e34a0001',
+                         '3e91b4423e91b4423e91b4423e91b4423e910002',
+                         '44ad902144ad902144ad902144ad902144ad0004'
+                     )
+              );
+            DELETE FROM media_items_fts
+            WHERE id NOT IN (SELECT id FROM media_items);
+            """)
+            try exec("PRAGMA user_version = 6;")
         }
     }
 

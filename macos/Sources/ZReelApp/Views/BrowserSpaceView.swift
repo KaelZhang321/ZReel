@@ -29,6 +29,7 @@ struct BrowserSpaceView: View {
     @State private var navCommand: WebNavCommand?
     @State private var showingHistoryPopover = false
     @State private var showingBookmarksPopover = false
+    @State private var showXRayWing: Bool = true
     @State private var previewTorrent: EngineTorrentResponse?
     @State private var isProbingTorrentTree = false
 
@@ -39,58 +40,64 @@ struct BrowserSpaceView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 0) {
-            modeAndTabHeader
+        GeometryReader { geo in
+            let w = geo.size.width
+            VStack(spacing: 0) {
+                modeAndTabHeader(width: w)
 
-            if state.browserSubMode == .webBrowser {
-                browserTopBar
+                if state.browserSubMode == .webBrowser {
+                    browserTopBar
 
-                HStack(spacing: 0) {
-                    if let activeTab = state.activeBrowserTab {
-                        MagnetSniffingWebView(
-                            tabId: activeTab.id,
-                            urlString: activeTab.urlString,
-                            isIncognito: activeTab.isIncognito,
-                            reloadToken: activeTab.reloadToken,
-                            doubanSyncToken: state.doubanSyncTriggerToken,
-                            customAdblockDomains: state.customAdblockDomains,
-                            adblockRulesVersion: state.adblockRulesVersion,
-                            navCommand: $navCommand,
-                            onTitleChanged: { title in
-                                state.updateBrowserTabTitle(tabId: activeTab.id, title: title)
-                            },
-                            onURLChanged: { newURL in
-                                state.updateBrowserTabURL(tabId: activeTab.id, urlString: newURL, triggerReload: false)
-                                urlInput = newURL
-                            },
-                            onPopupBlocked: {
-                                state.blockedAdsCount += 1
-                            },
-                            onMagnetSniffed: { links, pageURL in
-                                state.recordSniffedLinks(links, from: pageURL)
-                            },
-                            onMagnetClicked: { magnetURI in
-                                state.playMagnetURI(magnetURI)
-                            },
-                            onTorrentURLClicked: { torrentURL in
-                                state.playRemoteTorrentURL(torrentURL)
-                            },
-                            onDoubanSyncExtracted: { jsonPayload in
-                                state.handleDoubanBrowserPayload(jsonPayload)
-                            }
-                        )
-                        .id(activeTab.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    HStack(spacing: 0) {
+                        if let activeTab = state.activeBrowserTab {
+                            MagnetSniffingWebView(
+                                tabId: activeTab.id,
+                                urlString: activeTab.urlString,
+                                isIncognito: activeTab.isIncognito,
+                                reloadToken: activeTab.reloadToken,
+                                doubanSyncToken: state.doubanSyncTriggerToken,
+                                customAdblockDomains: state.customAdblockDomains,
+                                adblockRulesVersion: state.adblockRulesVersion,
+                                navCommand: $navCommand,
+                                onTitleChanged: { title in
+                                    state.updateBrowserTabTitle(tabId: activeTab.id, title: title)
+                                },
+                                onURLChanged: { newURL in
+                                    state.updateBrowserTabURL(tabId: activeTab.id, urlString: newURL, triggerReload: false)
+                                    urlInput = newURL
+                                },
+                                onPopupBlocked: {
+                                    state.blockedAdsCount += 1
+                                },
+                                onMagnetSniffed: { links, pageURL in
+                                    state.recordSniffedLinks(links, from: pageURL)
+                                },
+                                onMagnetClicked: { magnetURI in
+                                    state.playMagnetURI(magnetURI)
+                                },
+                                onTorrentURLClicked: { torrentURL in
+                                    state.playRemoteTorrentURL(torrentURL)
+                                },
+                                onDoubanSyncExtracted: { jsonPayload in
+                                    state.handleDoubanBrowserPayload(jsonPayload)
+                                }
+                            )
+                            .id(activeTab.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+
+                        if showXRayWing {
+                            Divider().overlay(ZReelTheme.hairline)
+
+                            xrayRadarWing
+                                .frame(width: min(340, max(250, w * 0.29)))
+                        }
                     }
-
-                    Divider().overlay(ZReelTheme.hairline)
-
-                    xrayRadarWing
-                        .frame(width: 340)
+                } else {
+                    AggregatorWorkspaceView(state: state)
                 }
-            } else {
-                AggregatorWorkspaceView(state: state)
             }
+            .frame(width: w, height: geo.size.height)
         }
         .onAppear {
             if urlInput.isEmpty { urlInput = state.browserURLString }
@@ -100,7 +107,7 @@ struct BrowserSpaceView: View {
         }
     }
 
-    private var modeAndTabHeader: some View {
+    private func modeAndTabHeader(width: CGFloat) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 2) {
                 ForEach(BrowserSubMode.allCases) { mode in
@@ -118,15 +125,17 @@ struct BrowserSpaceView: View {
             }
             .padding(2)
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .fixedSize()
 
             if state.browserSubMode == .webBrowser {
                 Divider().frame(height: 16).overlay(ZReelTheme.hairline)
-                tabStripContent
+                tabStripContent(showQuickBookmarks: width >= 1060)
             } else {
                 Spacer()
                 Text("已配置 \(state.feedPlugins.count) 个自定义插件（版权中立，不内置源站）")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(ZReelTheme.textMuted)
+                    .lineLimit(1)
             }
         }
         .padding(.horizontal, 14)
@@ -135,7 +144,7 @@ struct BrowserSpaceView: View {
         .overlay(alignment: .bottom) { Rectangle().fill(ZReelTheme.hairline).frame(height: 1) }
     }
 
-    private var tabStripContent: some View {
+    private func tabStripContent(showQuickBookmarks: Bool) -> some View {
         HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -199,21 +208,24 @@ struct BrowserSpaceView: View {
             .buttonStyle(.plain)
             .help("新建无痕隐私标签页 (nonPersistent)")
 
-            Divider().frame(height: 16).overlay(ZReelTheme.hairline)
+            if showQuickBookmarks {
+                Divider().frame(height: 16).overlay(ZReelTheme.hairline)
 
-            HStack(spacing: 6) {
-                ForEach(quickBookmarks, id: \.0) { label, url in
-                    Button(label) {
-                        state.navigateActiveTab(to: url)
-                        urlInput = url
+                HStack(spacing: 6) {
+                    ForEach(quickBookmarks, id: \.0) { label, url in
+                        Button(label) {
+                            state.navigateActiveTab(to: url)
+                            urlInput = url
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ZReelTheme.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.04), in: Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(ZReelTheme.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.04), in: Capsule())
                 }
+                .fixedSize()
             }
         }
     }
@@ -323,6 +335,27 @@ struct BrowserSpaceView: View {
             }
             .buttonStyle(.plain)
             .help("一键清除全部 Cookie、缓存与浏览历史")
+
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    showXRayWing.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "scope")
+                        .font(.system(size: 11.5))
+                    if !state.sniffedMagnets.isEmpty {
+                        Text("\(state.sniffedMagnets.count)")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .background(showXRayWing ? ZReelTheme.tungsten.opacity(0.18) : Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                .foregroundStyle(showXRayWing ? ZReelTheme.tungsten : ZReelTheme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            .help("展开 / 收起 X 光磁力雷达边栏")
 
             if isDoubanPage {
                 Button {
