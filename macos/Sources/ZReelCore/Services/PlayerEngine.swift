@@ -141,6 +141,8 @@ public struct PlayerStatusSnapshot: Equatable, Sendable {
     public var activeSecondarySubtitle: String?
     public var abLoop: ABLoopState
     public var errorMessage: String?
+    public var remuxedBytes: Int64
+    public var remuxDiagnostic: String?
 
     public init(
         isPlaying: Bool = false,
@@ -159,7 +161,9 @@ public struct PlayerStatusSnapshot: Equatable, Sendable {
         activePrimarySubtitle: String? = nil,
         activeSecondarySubtitle: String? = nil,
         abLoop: ABLoopState = ABLoopState(),
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        remuxedBytes: Int64 = 0,
+        remuxDiagnostic: String? = nil
     ) {
         self.isPlaying = isPlaying
         self.isBuffering = isBuffering
@@ -178,6 +182,8 @@ public struct PlayerStatusSnapshot: Equatable, Sendable {
         self.activeSecondarySubtitle = activeSecondarySubtitle
         self.abLoop = abLoop
         self.errorMessage = errorMessage
+        self.remuxedBytes = remuxedBytes
+        self.remuxDiagnostic = remuxDiagnostic
     }
 }
 
@@ -220,7 +226,7 @@ public extension PlayerEngine {
 /// Native macOS hardware-accelerated player engine built on AVFoundation + Apple VideoToolbox.
 /// Supports local video files, localhost HTTP 206 Partial Content streams, frame stepping,
 /// A-B looping, original-resolution PNG screenshots, and 200% audio boost.
-public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
+public final class AVFoundationPlayerEngine: NSObject, PlayerEngine, @unchecked Sendable {
     public let engineName = "AVFoundation · VideoToolbox EDR"
     public private(set) var snapshot = PlayerStatusSnapshot()
     public var onSnapshotChange: ((PlayerStatusSnapshot) -> Void)?
@@ -248,6 +254,23 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
         super.init()
         avPlayer.automaticallyWaitsToMinimizeStalling = true
         installTimeObserver()
+        remuxBridge.onRemuxProgress = { [weak self] bytes in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.snapshot.remuxedBytes = bytes
+                self.notify()
+            }
+        }
+        remuxBridge.onError = { [weak self] message in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.snapshot.remuxDiagnostic = message
+                if self.snapshot.errorMessage == nil {
+                    self.snapshot.errorMessage = message
+                }
+                self.notify()
+            }
+        }
     }
 
     deinit {
@@ -276,6 +299,8 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
         currentURL = url
         externalSubtitleDoc = nil
         snapshot.errorMessage = nil
+        snapshot.remuxedBytes = 0
+        snapshot.remuxDiagnostic = nil
         snapshot.isBuffering = true
         snapshot.currentTime = 0
         snapshot.duration = 0
@@ -288,19 +313,23 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
         var effectiveHeaders = headers
         let parsedHint = MediaFilenameParser.parse(suggestedFilename ?? url.lastPathComponent)
         let preferHEVC = parsedHint.videoCodec == "HEVC"
-        if FFmpegRemuxStreamBridge.needsRemux(url: url, suggestedFilename: suggestedFilename),
-           let remuxedURL = try? remuxBridge.startRemuxStream(
-               sourceURL: url,
-               headers: headers,
-               preferHEVCTag: preferHEVC
-           ) {
-            effectiveURL = remuxedURL
-            effectiveHeaders = [:]
-            activeRemuxed = true
-            activeRemuxSourceURL = url
-            activeRemuxHeaders = headers
-            activeRemuxPreferHEVC = preferHEVC
-            snapshot.hdrMode = "FFmpeg Remux · VideoToolbox"
+        if FFmpegRemuxStreamBridge.needsRemux(url: url, suggestedFilename: suggestedFilename) {
+            do {
+                let remuxedURL = try remuxBridge.startRemuxStream(
+                    sourceURL: url,
+                    headers: headers,
+                    preferHEVCTag: preferHEVC
+                )
+                effectiveURL = remuxedURL
+                effectiveHeaders = [:]
+                activeRemuxed = true
+                activeRemuxSourceURL = url
+                activeRemuxHeaders = headers
+                activeRemuxPreferHEVC = preferHEVC
+                snapshot.hdrMode = "FFmpeg Remux · VideoToolbox"
+            } catch {
+                snapshot.remuxDiagnostic = error.localizedDescription
+            }
         }
 
         let assetOptions: [String: Any]? = effectiveHeaders.isEmpty
@@ -368,6 +397,16 @@ public final class AVFoundationPlayerEngine: NSObject, PlayerEngine {
             let subs = SubtitleParser.discoverAdjacentSubtitles(for: url)
             if let firstSub = subs.first {
                 try? loadExternalSubtitle(url: firstSub)
+            } else if FFmpegRemuxStreamBridge.needsRemux(url: url, suggestedFilename: suggestedFilename) {
+                Task { [weak self] in
+                    guard let extracted = await FFmpegRemuxStreamBridge.extractEmbeddedSubtitle(from: url) else {
+                        return
+                    }
+                    await MainActor.run { [weak self] in
+                        guard let self, self.currentURL == url, self.externalSubtitleDoc == nil else { return }
+                        try? self.loadExternalSubtitle(url: extracted)
+                    }
+                }
             }
         }
 

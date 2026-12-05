@@ -236,6 +236,7 @@ async fn main() -> anyhow::Result<()> {
         cache_dir: resolved_cache.clone(),
         bind_device: bind_device.clone(),
         lan_cast: Arc::new(Mutex::new(None)),
+        pending_inits: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
     };
 
     let app = build_router(state);

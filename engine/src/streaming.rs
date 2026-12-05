@@ -96,7 +96,6 @@ pub fn parse_byte_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
     }
 }
 
-#[cfg(test)]
 pub fn extract_btih(magnet: &str) -> Option<String> {
     let lower = magnet.to_ascii_lowercase();
     let marker = "xt=urn:btih:";

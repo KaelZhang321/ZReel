@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -32,8 +32,8 @@ use crate::models::{
     ProbeTorrentResponse, SaveTorrentFileRequest, SaveTorrentFileResponse,
 };
 use crate::streaming::{
-    coalesce_bitfield_ranges, is_subtitle_file, is_video_candidate, select_primary_video_file,
-    serve_torrent_stream, spawn_head_tail_prefetch,
+    coalesce_bitfield_ranges, extract_btih, is_subtitle_file, is_video_candidate,
+    select_primary_video_file, serve_torrent_stream, spawn_head_tail_prefetch,
 };
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -105,6 +105,58 @@ fn enrich_magnet_with_trackers(magnet: &str, trackers: &[String]) -> String {
     enriched
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingTorrentInit {
+    pub info_hash: String,
+    pub display_name: String,
+    pub started_at: Instant,
+    pub trackers_count: usize,
+    pub status_message: String,
+    pub error_message: Option<String>,
+}
+
+impl PendingTorrentInit {
+    fn to_response(&self, port: u16, token: Option<&str>) -> EngineTorrentResponse {
+        let elapsed = self.started_at.elapsed().as_secs();
+        let mut stream_url = format!("http://127.0.0.1:{}/stream/{}/0", port, self.info_hash);
+        if let Some(tok) = token {
+            if !tok.is_empty() {
+                stream_url.push_str(&format!("?token={}", tok));
+            }
+        }
+        let state = if self.error_message.is_some() {
+            "error".to_string()
+        } else {
+            "initializing".to_string()
+        };
+        let status_msg = if self.error_message.is_some() {
+            self.status_message.clone()
+        } else {
+            format!("{}（已用 {}s）", self.status_message, elapsed)
+        };
+        EngineTorrentResponse {
+            id: None,
+            info_hash: self.info_hash.clone(),
+            name: self.display_name.clone(),
+            state,
+            stream_url,
+            primary_file_index: 0,
+            peers: 0,
+            seeders: 0,
+            download_bytes_per_sec: 0,
+            upload_bytes_per_sec: 0,
+            progress_bytes: 0,
+            total_bytes: 0,
+            finished: false,
+            buffered_ranges: Vec::new(),
+            files: Vec::new(),
+            status_message: Some(status_msg),
+            error_message: self.error_message.clone(),
+            trackers_count: Some(self.trackers_count),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub api: Option<Api>,
@@ -113,6 +165,7 @@ pub struct AppState {
     pub cache_dir: PathBuf,
     pub bind_device: Option<String>,
     pub lan_cast: Arc<Mutex<Option<ActiveLanCast>>>,
+    pub pending_inits: Arc<StdMutex<HashMap<String, PendingTorrentInit>>>,
 }
 
 async fn prepare_effective_trackers(state: &AppState, extra: Option<Vec<String>>) -> Vec<String> {
@@ -193,9 +246,15 @@ async fn handle_health(State(state): State<Arc<AppState>>) -> Json<HealthRespons
     })
 }
 
-fn collect_torrents_snapshot(api: &Api, port: u16, token: Option<&str>) -> Vec<EngineTorrentResponse> {
+fn collect_torrents_snapshot(
+    api: &Api,
+    port: u16,
+    token: Option<&str>,
+    pending_inits: &StdMutex<HashMap<String, PendingTorrentInit>>,
+) -> Vec<EngineTorrentResponse> {
     let list = api.api_torrent_list_ext(librqbit::api::ApiTorrentListOpts { with_stats: true });
     let mut results = Vec::with_capacity(list.torrents.len());
+    let mut live_hashes: HashSet<String> = HashSet::new();
     for item in list.torrents {
         let idx = item
             .id
@@ -203,21 +262,42 @@ fn collect_torrents_snapshot(api: &Api, port: u16, token: Option<&str>) -> Vec<E
             .or_else(|| TorrentIdOrHash::parse(&item.info_hash).ok());
         if let Some(target) = idx {
             if let Ok(resp) = build_torrent_response(api, target, port, token) {
+                live_hashes.insert(resp.info_hash.to_ascii_lowercase());
                 results.push(resp);
             }
+        }
+    }
+    if let Ok(mut guard) = pending_inits.lock() {
+        // Auto-prune resolved entries and stale errored entries older than 90s
+        guard.retain(|hash, entry| {
+            if live_hashes.contains(&hash.to_ascii_lowercase()) {
+                return false;
+            }
+            if entry.error_message.is_some() && entry.started_at.elapsed() > Duration::from_secs(90) {
+                return false;
+            }
+            true
+        });
+        for entry in guard.values() {
+            results.push(entry.to_response(port, token));
         }
     }
     results
 }
 
-/// Real-time Server-Sent Events stream pushing active torrent stats (peers, speed, bitfield ranges) every 1s.
+/// Real-time Server-Sent Events stream pushing active torrent stats (peers, speed, bitfield ranges, and initializing progress) every 1s.
 async fn handle_sse_events(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let interval = tokio::time::interval(Duration::from_secs(1));
     let stream = IntervalStream::new(interval).map(move |_| {
         let payload = if let Some(ref api) = state.api {
-            let list = collect_torrents_snapshot(api, state.port, state.token.as_deref());
+            let list = collect_torrents_snapshot(
+                api,
+                state.port,
+                state.token.as_deref(),
+                &state.pending_inits,
+            );
             serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string())
         } else {
             "[]".to_string()
@@ -235,6 +315,7 @@ async fn handle_list_torrents(
         api,
         state.port,
         state.token.as_deref(),
+        &state.pending_inits,
     )))
 }
 
@@ -243,6 +324,132 @@ async fn handle_add_torrent(
     Json(req): Json<AddTorrentRequest>,
 ) -> Result<(StatusCode, Json<EngineTorrentResponse>), (StatusCode, Json<ErrorBody>)> {
     let api = require_api(&state)?;
+
+    // Non-blocking background initialization path for magnets: returns 202 immediately so the UI
+    // enters live progress state without stalling on a 45s blocking HTTP request, and pushes
+    // live initializing -> live transitions over SSE `/api/v1/events`.
+    if req.async_init {
+        if let Some(ref magnet) = req.magnet {
+            let trimmed = magnet.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(err_json(StatusCode::BAD_REQUEST, "magnet or torrent_base64 required"));
+            }
+            if let Some(hash) = extract_btih(&trimmed) {
+                if let Ok(existing_target) = TorrentIdOrHash::parse(&hash) {
+                    if let Ok(existing_resp) =
+                        build_torrent_response(api, existing_target, state.port, state.token.as_deref())
+                    {
+                        spawn_head_tail_prefetch(
+                            api.clone(),
+                            existing_target,
+                            existing_resp.primary_file_index,
+                        );
+                        return Ok((StatusCode::CREATED, Json(existing_resp)));
+                    }
+                }
+
+                let short: String = hash.chars().take(8).collect();
+                let init_entry = PendingTorrentInit {
+                    info_hash: hash.clone(),
+                    display_name: format!("磁力任务 {}", short),
+                    started_at: Instant::now(),
+                    trackers_count: DEFAULT_PUBLIC_TRACKERS.len(),
+                    status_message: "正在解析真实 IPv4 Tracker 与 DHT 引导节点".to_string(),
+                    error_message: None,
+                };
+                let immediate_resp = init_entry.to_response(state.port, state.token.as_deref());
+                if let Ok(mut guard) = state.pending_inits.lock() {
+                    guard.insert(hash.clone(), init_entry);
+                }
+
+                let bg_state = Arc::clone(&state);
+                let bg_api = api.clone();
+                let extra_trackers = req.trackers;
+                let bg_hash = hash.clone();
+                tokio::spawn(async move {
+                    let trackers = prepare_effective_trackers(&bg_state, extra_trackers).await;
+                    let tracker_count = trackers.len();
+                    let iface_hint = bg_state
+                        .bind_device
+                        .as_deref()
+                        .map(|d| format!("直连 {} · ", d))
+                        .unwrap_or_default();
+                    if let Ok(mut guard) = bg_state.pending_inits.lock() {
+                        if let Some(entry) = guard.get_mut(&bg_hash) {
+                            entry.trackers_count = tracker_count;
+                            entry.status_message = format!(
+                                "{}已注入 {} 个公网 Tracker，正在 TCP + uTP 握手拉取种子元数据",
+                                iface_hint, tracker_count
+                            );
+                        } else {
+                            // Cancelled before tracker prep finished
+                            return;
+                        }
+                    }
+
+                    let add = AddTorrent::from_url(enrich_magnet_with_trackers(&trimmed, &trackers));
+                    let opts = AddTorrentOptions {
+                        overwrite: true,
+                        trackers: Some(trackers),
+                        ..Default::default()
+                    };
+
+                    match tokio::time::timeout(
+                        Duration::from_secs(60),
+                        bg_api.api_add_torrent(add, Some(opts)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(added)) => {
+                            if let Ok(mut guard) = bg_state.pending_inits.lock() {
+                                guard.remove(&bg_hash);
+                            }
+                            if let Some(target) = added
+                                .id
+                                .map(TorrentIdOrHash::Id)
+                                .or_else(|| TorrentIdOrHash::parse(&added.details.info_hash).ok())
+                            {
+                                if let Ok(resp) = build_torrent_response(
+                                    &bg_api,
+                                    target,
+                                    bg_state.port,
+                                    bg_state.token.as_deref(),
+                                ) {
+                                    spawn_head_tail_prefetch(
+                                        bg_api.clone(),
+                                        target,
+                                        resp.primary_file_index,
+                                    );
+                                }
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            if let Ok(mut guard) = bg_state.pending_inits.lock() {
+                                if let Some(entry) = guard.get_mut(&bg_hash) {
+                                    entry.status_message = "磁力解析失败".to_string();
+                                    entry.error_message = Some(format!("failed to add torrent: {}", e));
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            if let Ok(mut guard) = bg_state.pending_inits.lock() {
+                                if let Some(entry) = guard.get_mut(&bg_hash) {
+                                    entry.status_message = "连接超时".to_string();
+                                    entry.error_message = Some(
+                                        "metadata_timeout: 60秒内未从 DHT/Tracker 连接到有效做种节点"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+
+                return Ok((StatusCode::ACCEPTED, Json(immediate_resp)));
+            }
+        }
+    }
+
     let trackers = prepare_effective_trackers(&state, req.trackers).await;
 
     let add = if let Some(ref b64) = req.torrent_base64 {
@@ -380,9 +587,16 @@ async fn handle_get_torrent(
     let api = require_api(&state)?;
     let target = TorrentIdOrHash::parse(&id_or_hash)
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("invalid torrent id/hash: {}", e)))?;
-    let resp = build_torrent_response(api, target, state.port, state.token.as_deref())
-        .map_err(|e| err_json(StatusCode::NOT_FOUND, e))?;
-    Ok(Json(resp))
+    if let Ok(resp) = build_torrent_response(api, target, state.port, state.token.as_deref()) {
+        return Ok(Json(resp));
+    }
+    if let Ok(guard) = state.pending_inits.lock() {
+        let lower = id_or_hash.to_ascii_lowercase();
+        if let Some(entry) = guard.get(&lower) {
+            return Ok(Json(entry.to_response(state.port, state.token.as_deref())));
+        }
+    }
+    Err(err_json(StatusCode::NOT_FOUND, "torrent not found"))
 }
 
 async fn handle_delete_torrent(
@@ -390,17 +604,21 @@ async fn handle_delete_torrent(
     Path(id_or_hash): Path<String>,
     Query(query): Query<DeleteQuery>,
 ) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
+    let removed_pending = if let Ok(mut guard) = state.pending_inits.lock() {
+        guard.remove(&id_or_hash.to_ascii_lowercase()).is_some()
+    } else {
+        false
+    };
     let api = require_api(&state)?;
     let target = TorrentIdOrHash::parse(&id_or_hash)
         .map_err(|e| err_json(StatusCode::BAD_REQUEST, format!("invalid torrent id/hash: {}", e)))?;
-    if query.delete_files {
-        api.api_torrent_action_delete(target)
-            .await
-            .map_err(|e| err_json(StatusCode::NOT_FOUND, format!("delete failed: {}", e)))?;
+    let res = if query.delete_files {
+        api.api_torrent_action_delete(target).await
     } else {
-        api.api_torrent_action_forget(target)
-            .await
-            .map_err(|e| err_json(StatusCode::NOT_FOUND, format!("forget failed: {}", e)))?;
+        api.api_torrent_action_forget(target).await
+    };
+    if res.is_err() && !removed_pending {
+        return Err(err_json(StatusCode::NOT_FOUND, "torrent not found"));
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -604,6 +822,9 @@ fn build_torrent_response(
         finished: stats.finished,
         buffered_ranges,
         files,
+        status_message: None,
+        error_message: None,
+        trackers_count: None,
     })
 }
 
@@ -634,6 +855,7 @@ mod tests {
             cache_dir: PathBuf::from("/tmp/zreel-test"),
             bind_device: None,
             lan_cast: Arc::new(Mutex::new(None)),
+            pending_inits: Arc::new(StdMutex::new(HashMap::new())),
         };
         let app = build_router(state);
 

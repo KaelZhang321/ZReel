@@ -845,6 +845,50 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertTrue(parsed.hasZhSub)
     }
 
+    func testFFmpegEmbeddedSubtitleSelectionSkipsBitmapAndPrefersChinese() {
+        let csv = """
+        2,hdmv_pgs_subtitle,chi,中文图形字幕
+        3,subrip,eng,English
+        4,ass,zho,简繁双语特效
+        """
+        XCTAssertEqual(FFmpegRemuxStreamBridge.selectPreferredEmbeddedSubtitleIndex(ffprobeCSV: csv), 2)
+
+        let englishOnly = """
+        2,dvd_subtitle,eng,DVD
+        3,subrip,eng,English SDH
+        """
+        XCTAssertEqual(FFmpegRemuxStreamBridge.selectPreferredEmbeddedSubtitleIndex(ffprobeCSV: englishOnly), 1)
+    }
+
+    func testSidecarClientDecodesAsyncInitTorrentPayload() throws {
+        let json = """
+        {
+          "id": null,
+          "info_hash": "82ec667f57e140f4fea20e077083d8d5625b187f",
+          "name": "磁力任务 82ec667f",
+          "state": "initializing",
+          "stream_url": "http://127.0.0.1:19527/stream/82ec667f57e140f4fea20e077083d8d5625b187f/0",
+          "primary_file_index": 0,
+          "peers": 0,
+          "seeders": 0,
+          "download_bytes_per_sec": 0,
+          "upload_bytes_per_sec": 0,
+          "progress_bytes": 0,
+          "total_bytes": 0,
+          "finished": false,
+          "buffered_ranges": [],
+          "files": [],
+          "status_message": "直连 en0 · 已注入 16 个公网 Tracker（已用 4s）",
+          "trackers_count": 16
+        }
+        """
+        let decoded = try JSONDecoder().decode(EngineTorrentResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.state, "initializing")
+        XCTAssertEqual(decoded.trackersCount, 16)
+        XCTAssertTrue(decoded.statusMessage?.contains("已注入 16 个公网 Tracker") == true)
+        XCTAssertNil(decoded.errorMessage)
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

@@ -58,12 +58,22 @@ extension AppState {
         if let hash = activeTorrentInfoHash,
            let detail = list.first(where: { $0.infoHash.caseInsensitiveCompare(hash) == .orderedSame }) {
             self.activeTorrentStats = detail
+            if detail.state == "initializing" {
+                self.engineSpeedText = "正在拉取元数据..."
+                if let msg = detail.statusMessage, !msg.isEmpty {
+                    self.streamLoadingStageText = msg
+                }
+                deadTorrentStallSeconds = 0
+                deadTorrentWarningMessage = nil
+                return
+            }
+
             self.engineSpeedText = detail.downloadBytesPerSec > 0
                 ? "↓ \(detail.formattedDownloadSpeed)"
                 : (detail.finished ? "缓存完成" : "\(detail.peers) Peers")
 
-            // 35-second dead-torrent circuit breaker guard (gives uTP NAT peers time to unchoke)
-            if !detail.finished && detail.downloadBytesPerSec == 0 {
+            // 35-second dead-torrent circuit breaker guard (only after live; gives uTP NAT peers time to unchoke)
+            if detail.state == "live" && !detail.finished && detail.downloadBytesPerSec == 0 {
                 deadTorrentStallSeconds += 1
                 if deadTorrentStallSeconds == 35 {
                     let msg = "当前磁力 35 秒无下载速度（Peers: \(detail.peers)，做种: \(detail.seeders)），可能处于排队等待做种或片源冷门，可继续等待或切换其他片源"
@@ -216,6 +226,21 @@ extension AppState {
         }
     }
 
+    func cancelActiveMagnetLaunch() {
+        playbackLaunchTask?.cancel()
+        playbackLaunchTask = nil
+        if let hash = activeTorrentInfoHash, activeTorrentStats?.state == "initializing" {
+            let client = sidecarClient
+            Task { try? await client.deleteTorrent(idOrHash: hash, deleteFiles: false) }
+        }
+        isPreparingStream = false
+        streamLoadingStageText = ""
+        streamLoadErrorMessage = nil
+        activeTorrentInfoHash = nil
+        activeTorrentStats = nil
+        activeSpace = .library
+    }
+
     func startMagnetPlayback(media: MediaItem, source: MediaSource, fileIndexOverride: Int?) async {
         isPreparingStream = true
         streamLoadErrorMessage = nil
@@ -237,50 +262,216 @@ extension AppState {
         let liveTrackers = await DynamicTrackerService.shared.activeTrackers()
         guard !Task.isCancelled else { return }
 
-        streamLoadingStageText = "正在通过 IPv4 DHT 与 \(liveTrackers.count) 个 Tracker 连接做种节点并拉取元数据（最多 45 秒）..."
+        streamLoadingStageText = "正在向引擎提交非阻塞磁力任务..."
         do {
-            let resp = try await sidecarClient.submitMagnet(source.uri, trackers: liveTrackers)
+            let initial = try await sidecarClient.submitMagnet(
+                source.uri,
+                trackers: liveTrackers,
+                asyncInit: true
+            )
             guard !Task.isCancelled else { return }
-            self.activeTorrentInfoHash = resp.infoHash
-            self.activeTorrentStats = resp
-
-            let fileIdx = fileIndexOverride ?? resp.primaryFileIndex
-            let streamURL = sidecarClient.streamURL(infoHash: resp.infoHash, fileIndex: fileIdx)
-
-            let videoFiles = resp.files.filter(\.isVideo)
-            if videoFiles.count > 1 {
-                let eps = EpisodeOrderingService.buildEpisodes(
-                    from: resp.files,
-                    mediaId: media.id,
-                    infoHash: resp.infoHash,
-                    magnetURI: source.uri
-                )
-                self.activeEpisodeList = eps
-                self.activeEpisode = eps.first { $0.fileIndex == fileIdx } ?? eps.first
+            self.activeTorrentInfoHash = initial.infoHash
+            self.activeTorrentStats = initial
+            if let msg = initial.statusMessage, !msg.isEmpty {
+                self.streamLoadingStageText = msg
             }
 
-            var headers: [String: String] = [:]
-            if !sidecarClient.bearerToken.isEmpty {
-                headers["Authorization"] = "Bearer \(sidecarClient.bearerToken)"
+            // If torrent is already live (cached/re-added), attach stream immediately!
+            if initial.state != "initializing" && (!initial.files.isEmpty || initial.totalBytes > 0) {
+                attachLiveTorrentPlayback(resp: initial, media: media, source: source, fileIndexOverride: fileIndexOverride)
+                return
             }
-            let suggestedName = resp.files.first(where: { $0.index == fileIdx })?.name ?? resp.name
-            self.isPreparingStream = false
-            self.streamLoadingStageText = ""
-            self.streamLoadErrorMessage = nil
-            playerEngine.load(url: streamURL, headers: headers, suggestedFilename: suggestedName)
-            markWatchingIfNeeded(media)
-            showToast("流通道已建立：\(resp.name)（\(resp.peers) Peers）")
+
+            // Non-blocking wait loop driven by 1s SSE + 1.5s fallback poll until metadata resolves or errors.
+            let deadline = Date().addingTimeInterval(65.0)
+            while Date() < deadline {
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled else { return }
+
+                let latest: EngineTorrentResponse
+                if let sseSnap = self.activeTorrentStats,
+                   sseSnap.infoHash.caseInsensitiveCompare(initial.infoHash) == .orderedSame,
+                   (sseSnap.state != "initializing" || sseSnap.errorMessage != nil) {
+                    latest = sseSnap
+                } else if let polled = try? await sidecarClient.getTorrent(idOrHash: initial.infoHash) {
+                    self.activeTorrentStats = polled
+                    latest = polled
+                } else {
+                    continue
+                }
+
+                if let msg = latest.statusMessage, !msg.isEmpty {
+                    self.streamLoadingStageText = msg
+                }
+
+                if latest.state == "error" || latest.errorMessage != nil {
+                    let detail = latest.errorMessage ?? "磁力解析超时"
+                    handleMagnetLaunchFailure(detail)
+                    return
+                }
+
+                if latest.state != "initializing" && (!latest.files.isEmpty || latest.totalBytes > 0) {
+                    attachLiveTorrentPlayback(resp: latest, media: media, source: source, fileIndexOverride: fileIndexOverride)
+                    return
+                }
+            }
+
+            handleMagnetLaunchFailure("metadata_timeout: 60秒内未从 DHT/Tracker 连接到有效做种节点")
         } catch {
             guard !Task.isCancelled else { return }
-            self.isPreparingStream = false
-            self.streamLoadingStageText = ""
-            let detail = error.localizedDescription
-            if detail.contains("timeout") || detail.contains("45秒") || detail.contains("timed out") {
-                self.streamLoadErrorMessage = "45 秒内未从公网 DHT / Tracker 获取到有效做种数据（可能原因：当前磁力冷门断种，或 Clash/VPN 代理节点拦截了 BitTorrent/P2P 流量）。建议：将 ZReel/BT 设为代理直连（DIRECT）、或在设置中配置支持 P2P 的代理 / 更换高健康度磁力源。"
-            } else {
-                self.streamLoadErrorMessage = "磁力流建立失败：\(detail)"
+            handleMagnetLaunchFailure(error.localizedDescription)
+        }
+    }
+
+    private func handleMagnetLaunchFailure(_ detail: String) {
+        self.isPreparingStream = false
+        self.streamLoadingStageText = ""
+        if detail.contains("timeout") || detail.contains("45秒") || detail.contains("60秒") || detail.contains("timed out") {
+            self.streamLoadErrorMessage = "60 秒内未从公网 DHT / Tracker 获取到有效做种数据（可能原因：当前磁力冷门断种或仅限迅雷专有源，或代理节点拦截了 BT/P2P 流量）。建议：点击「重新连接」、在设置中检查网络/代理配置，或更换标准高健康度 BT 磁力源。"
+        } else {
+            self.streamLoadErrorMessage = "磁力流建立失败：\(detail)"
+        }
+        showToast("磁力起播失败：\(detail)")
+    }
+
+    private func attachLiveTorrentPlayback(
+        resp: EngineTorrentResponse,
+        media: MediaItem,
+        source: MediaSource,
+        fileIndexOverride: Int?
+    ) {
+        self.activeTorrentInfoHash = resp.infoHash
+        self.activeTorrentStats = resp
+
+        let fileIdx = fileIndexOverride ?? resp.primaryFileIndex
+        let streamURL = sidecarClient.streamURL(infoHash: resp.infoHash, fileIndex: fileIdx)
+
+        let videoFiles = resp.files.filter(\.isVideo)
+        if videoFiles.count > 1 {
+            let eps = EpisodeOrderingService.buildEpisodes(
+                from: resp.files,
+                mediaId: media.id,
+                infoHash: resp.infoHash,
+                magnetURI: source.uri
+            )
+            self.activeEpisodeList = eps
+            self.activeEpisode = eps.first { $0.fileIndex == fileIdx } ?? eps.first
+        }
+
+        var headers: [String: String] = [:]
+        if !sidecarClient.bearerToken.isEmpty {
+            headers["Authorization"] = "Bearer \(sidecarClient.bearerToken)"
+        }
+        let primaryFile = resp.files.first(where: { $0.index == fileIdx })
+        let suggestedName = primaryFile?.name ?? resp.name
+        self.isPreparingStream = false
+        self.streamLoadingStageText = ""
+        self.streamLoadErrorMessage = nil
+        playerEngine.load(url: streamURL, headers: headers, suggestedFilename: suggestedName)
+        markWatchingIfNeeded(media)
+        showToast("流通道已建立：\(resp.name)（\(resp.peers) Peers）")
+
+        // Item 3: Auto-load embedded/adjacent subtitle file from torrent when available
+        let subtitleFiles = resp.files.filter(\.isSubtitle)
+        if let preferredSub = Self.selectPreferredTorrentSubtitle(from: subtitleFiles) {
+            let client = sidecarClient
+            let infoHash = resp.infoHash
+            Task { [weak self] in
+                guard let localSubURL = try? await client.downloadSubtitleFile(
+                    infoHash: infoHash,
+                    fileIndex: preferredSub.index,
+                    suggestedFilename: preferredSub.name
+                ) else { return }
+                await MainActor.run {
+                    guard let self, self.activeTorrentInfoHash == infoHash else { return }
+                    if (try? self.playerEngine.loadExternalSubtitle(url: localSubURL)) != nil {
+                        self.showToast("已自动载入种子字幕：\(URL(fileURLWithPath: preferredSub.name).lastPathComponent)")
+                    }
+                }
             }
-            showToast("磁力起播失败：\(detail)")
+        }
+
+        // Item 5: Backfill real torrent tech specs & draft media title/metadata back into SQLite library
+        Task { [weak self] in
+            await self?.backfillLibraryMetadataFromTorrent(
+                media: media,
+                source: source,
+                torrent: resp,
+                primaryFile: primaryFile
+            )
+        }
+    }
+
+    static func selectPreferredTorrentSubtitle(from files: [EngineTorrentFile]) -> EngineTorrentFile? {
+        guard !files.isEmpty else { return nil }
+        let zhKeywords = ["chs", "cht", "zh", "chi", "zho", "中文", "简体", "繁体", "中字", "双语"]
+        if let zh = files.first(where: { f in
+            let lower = f.name.lowercased()
+            return zhKeywords.contains { lower.contains($0) }
+        }) {
+            return zh
+        }
+        return files.first
+    }
+
+    private func backfillLibraryMetadataFromTorrent(
+        media: MediaItem,
+        source: MediaSource,
+        torrent: EngineTorrentResponse,
+        primaryFile: EngineTorrentFile?
+    ) async {
+        // Only backfill persisted library entries (skip transient ad-hoc LIVE items unless already in DB)
+        guard let existing = mediaItems.first(where: { $0.id == media.id }) else { return }
+        let rawName = primaryFile?.name ?? torrent.name
+        let parsed = MediaFilenameParser.parse(rawName)
+        let realSize = primaryFile?.length ?? torrent.totalBytes
+        let hasTorrentSub = torrent.files.contains(where: \.isSubtitle)
+
+        var updated = existing
+        if let srcIdx = updated.sources.firstIndex(where: { $0.id == source.id }) {
+            var s = updated.sources[srcIdx]
+            if realSize > 0 { s.fileSize = realSize }
+            if !parsed.resolution.isEmpty { s.resolution = parsed.resolution }
+            if !parsed.dynamicRange.isEmpty { s.dynamicRange = parsed.dynamicRange }
+            if !parsed.videoCodec.isEmpty { s.videoCodec = parsed.videoCodec }
+            if !parsed.audioCodec.isEmpty { s.audioCodec = parsed.audioCodec }
+            if parsed.hasZhSub || hasTorrentSub { s.hasZhSub = true }
+            if torrent.peers > 0 { s.peersCount = torrent.peers }
+            let sizeTag = realSize > 0 ? " · \(ByteCountFormatter.string(fromByteCount: realSize, countStyle: .file))" : ""
+            s.displayName = "磁力 · \(s.resolution)\(sizeTag)"
+            updated.sources[srcIdx] = s
+            if activePlayingSource?.id == s.id {
+                activePlayingSource = s
+            }
+        }
+
+        let isDraft = updated.id.hasPrefix("imdb-draft-")
+            || updated.id.hasPrefix("magnet-")
+            || updated.matchConfidence < 72
+            || updated.title == "未命名磁力影片"
+            || updated.originalTitle.hasPrefix("magnet:?")
+
+        if isDraft {
+            let cleanedTitle = parsed.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanedTitle.isEmpty && cleanedTitle.count >= 2 && cleanedTitle != "未命名磁力影片" {
+                updated.title = cleanedTitle
+                updated.originalTitle = URL(fileURLWithPath: rawName).deletingPathExtension().lastPathComponent
+                if let yr = parsed.releaseYear {
+                    updated.releaseYear = yr
+                }
+                if updated.overview.contains("仅包含 InfoHash") || updated.overview.isEmpty {
+                    updated.overview = "已从实时种子元数据回填：\(rawName)（\(ByteCountFormatter.string(fromByteCount: realSize, countStyle: .file))）。可在放映室点击「重新匹配」绑定精确 IMDb 海报与演职员。"
+                }
+            }
+        }
+
+        if updated != existing {
+            try? database?.upsertMediaItem(updated)
+            if activePlayingMedia?.id == updated.id {
+                activePlayingMedia = updated
+            }
+            reloadLibrary()
         }
     }
 

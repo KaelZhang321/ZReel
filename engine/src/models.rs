@@ -38,6 +38,12 @@ pub struct EngineTorrentResponse {
     pub finished: bool,
     pub buffered_ranges: Vec<[f64; 2]>,
     pub files: Vec<EngineTorrentFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trackers_count: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +51,8 @@ pub struct AddTorrentRequest {
     pub magnet: Option<String>,
     pub torrent_base64: Option<String>,
     pub trackers: Option<Vec<String>>,
+    #[serde(default)]
+    pub async_init: bool,
 }
 
 #[derive(Deserialize)]

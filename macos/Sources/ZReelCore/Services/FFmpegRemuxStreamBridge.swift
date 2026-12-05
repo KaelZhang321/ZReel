@@ -13,7 +13,12 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
     private var listener: NWListener?
     private var activeProcess: Process?
     private var activeConnection: NWConnection?
+    private var activeStderrHandle: FileHandle?
+    private var intentionalStop: Bool = false
     private let queue = DispatchQueue(label: "com.zreel.ffmpeg.remux", qos: .userInitiated)
+
+    public var onRemuxProgress: (@Sendable (Int64) -> Void)?
+    public var onError: (@Sendable (String) -> Void)?
 
     public init() {}
 
@@ -123,15 +128,19 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
     }
 
     public func stop() {
-        let (oldListener, oldProcess, oldConn) = lock.withLock { () -> (NWListener?, Process?, NWConnection?) in
+        let (oldListener, oldProcess, oldConn, oldErr) = lock.withLock { () -> (NWListener?, Process?, NWConnection?, FileHandle?) in
             let l = listener
             let p = activeProcess
             let c = activeConnection
+            let e = activeStderrHandle
             listener = nil
             activeProcess = nil
             activeConnection = nil
-            return (l, p, c)
+            activeStderrHandle = nil
+            intentionalStop = true
+            return (l, p, c, e)
         }
+        oldErr?.readabilityHandler = nil
         if let proc = oldProcess, proc.isRunning {
             proc.terminate()
         }
@@ -267,31 +276,78 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
         process.arguments = args
 
         let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
         process.standardOutput = stdoutPipe
-        process.standardError = FileHandle.nullDevice
+        process.standardError = stderrPipe
+
+        let errLock = NSLock()
+        final class StderrAccumulator: @unchecked Sendable {
+            private let lock = NSLock()
+            private var buffer = Data()
+            func append(_ data: Data) {
+                guard !data.isEmpty else { return }
+                lock.withLock {
+                    if buffer.count < 8192 {
+                        buffer.append(data.prefix(8192 - buffer.count))
+                    }
+                }
+            }
+            func summary() -> String {
+                lock.withLock {
+                    String(data: buffer, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                }
+            }
+        }
+        let stderrAcc = StderrAccumulator()
+        let errRead = stderrPipe.fileHandleForReading
+        errRead.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            stderrAcc.append(data)
+        }
+        _ = errLock
 
         lock.withLock {
+            self.intentionalStop = false
+            self.activeStderrHandle?.readabilityHandler = nil
             if let prev = self.activeProcess, prev.isRunning {
                 prev.terminate()
             }
             self.activeConnection?.cancel()
             self.activeProcess = process
             self.activeConnection = connection
+            self.activeStderrHandle = errRead
         }
+
+        let progressCb = self.onRemuxProgress
+        let errorCb = self.onError
 
         do {
             try process.run()
         } catch {
+            errRead.readabilityHandler = nil
+            errorCb?("无法启动本地 ffmpeg 转封装进程：\(error.localizedDescription)")
             connection.cancel()
             return
         }
 
         let readHandle = stdoutPipe.fileHandleForReading
-        queue.async {
+        queue.async { [weak self] in
+            var totalSent: Int64 = 0
+            var lastReported: Int64 = 0
             while true {
                 let chunk = readHandle.availableData
                 if chunk.isEmpty {
                     break
+                }
+                totalSent += Int64(chunk.count)
+                if lastReported == 0 || totalSent - lastReported >= 131_072 {
+                    lastReported = totalSent
+                    progressCb?(totalSent)
                 }
                 let sendSem = DispatchSemaphore(value: 0)
                 var failed = false
@@ -305,9 +361,151 @@ public final class FFmpegRemuxStreamBridge: @unchecked Sendable {
                     break
                 }
             }
+
+            if process.isRunning {
+                process.waitUntilExit()
+            }
+            errRead.readabilityHandler = nil
+            let wasStopped = self?.lock.withLock { self?.intentionalStop ?? true } ?? true
+            if !wasStopped && (process.terminationStatus != 0 || totalSent == 0) {
+                let detail = stderrAcc.summary()
+                let msg = detail.isEmpty
+                    ? "FFmpeg 转封装异常退出（状态码 \(process.terminationStatus)），可尝试使用外部播放器（IINA / VLC）打开"
+                    : "FFmpeg 转封装失败：\(detail.prefix(240))"
+                errorCb?(msg)
+            }
+
             connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
                 connection.cancel()
             })
         }
+    }
+
+    /// Selects the preferred text subtitle relative stream index (`0:s:<idx>`) from a local container,
+    /// prioritizing Chinese tracks (`chi`/`zho`/`zh`/`chs`/`cht`) and skipping bitmap-only tracks (PGS/VobSub).
+    public static func selectPreferredEmbeddedSubtitleIndex(ffprobeCSV: String) -> Int? {
+        let bitmapCodecs: Set<String> = ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"]
+        var firstTextIndex: Int?
+        var subtitleCounter = 0
+
+        for rawLine in ffprobeCSV.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let cols = line.split(separator: ",", omittingEmptySubsequences: false).map {
+                String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            let currentIdx = subtitleCounter
+            subtitleCounter += 1
+
+            let codec = cols.count >= 2 ? cols[1] : ""
+            if bitmapCodecs.contains(codec) {
+                continue
+            }
+            if firstTextIndex == nil {
+                firstTextIndex = currentIdx
+            }
+            let meta = cols.dropFirst(2).joined(separator: " ")
+            if meta.contains("chi") || meta.contains("zho") || meta.contains("zh")
+                || meta.contains("chs") || meta.contains("cht")
+                || meta.contains("中文") || meta.contains("简体") || meta.contains("繁体") {
+                return currentIdx
+            }
+        }
+        return firstTextIndex
+    }
+
+    /// Extracts an embedded text subtitle track (e.g. `.mkv` internal SRT/ASS) from a local video file
+    /// into a temporary `.srt` file ready for ZReel's bilingual subtitle overlay.
+    public static func extractEmbeddedSubtitle(
+        from sourceURL: URL,
+        outputDirectory: URL = FileManager.default.temporaryDirectory
+    ) async -> URL? {
+        guard sourceURL.isFileURL, let ffmpegURL = locateFFmpeg() else { return nil }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let result = extractEmbeddedSubtitleSync(
+                    ffmpegURL: ffmpegURL,
+                    sourceURL: sourceURL,
+                    outputDirectory: outputDirectory
+                )
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    private static func extractEmbeddedSubtitleSync(
+        ffmpegURL: URL,
+        sourceURL: URL,
+        outputDirectory: URL
+    ) -> URL? {
+        var subRelativeIndex = 0
+        let ffprobeURL = ffmpegURL.deletingLastPathComponent().appendingPathComponent("ffprobe")
+        if FileManager.default.isExecutableFile(atPath: ffprobeURL.path) {
+            let probe = Process()
+            probe.executableURL = ffprobeURL
+            probe.arguments = [
+                "-v", "error",
+                "-select_streams", "s",
+                "-show_entries", "stream=index,codec_name:stream_tags=language,title",
+                "-of", "csv=p=0",
+                sourceURL.path
+            ]
+            let outPipe = Pipe()
+            probe.standardOutput = outPipe
+            probe.standardError = FileHandle.nullDevice
+            let sem = DispatchSemaphore(value: 0)
+            probe.terminationHandler = { _ in sem.signal() }
+            if (try? probe.run()) != nil {
+                if sem.wait(timeout: .now() + 4.0) == .timedOut {
+                    if probe.isRunning { probe.terminate() }
+                } else {
+                    let csv = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    if csv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return nil
+                    }
+                    guard let chosen = selectPreferredEmbeddedSubtitleIndex(ffprobeCSV: csv) else {
+                        return nil
+                    }
+                    subRelativeIndex = chosen
+                }
+            }
+        }
+
+        let subDir = outputDirectory.appendingPathComponent("ZReelEmbeddedSubs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let base = sourceURL.deletingPathExtension().lastPathComponent
+        let outURL = subDir.appendingPathComponent("\(base)-s\(subRelativeIndex).srt")
+
+        let extract = Process()
+        extract.executableURL = ffmpegURL
+        extract.arguments = [
+            "-hide_banner", "-loglevel", "error",
+            "-y",
+            "-i", sourceURL.path,
+            "-map", "0:s:\(subRelativeIndex)",
+            "-c:s", "srt",
+            outURL.path
+        ]
+        extract.standardOutput = FileHandle.nullDevice
+        extract.standardError = FileHandle.nullDevice
+
+        let done = DispatchSemaphore(value: 0)
+        extract.terminationHandler = { _ in done.signal() }
+        do {
+            try extract.run()
+        } catch {
+            return nil
+        }
+        if done.wait(timeout: .now() + 12.0) == .timedOut {
+            if extract.isRunning { extract.terminate() }
+            return nil
+        }
+        guard extract.terminationStatus == 0,
+              let size = (try? outURL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+              size > 16 else {
+            try? FileManager.default.removeItem(at: outURL)
+            return nil
+        }
+        return outURL
     }
 }

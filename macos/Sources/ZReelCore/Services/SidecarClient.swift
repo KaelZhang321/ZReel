@@ -154,6 +154,9 @@ public struct EngineTorrentResponse: Codable, Equatable, Sendable {
     public let finished: Bool
     public let bufferedRanges: [[Double]]
     public let files: [EngineTorrentFile]
+    public let statusMessage: String?
+    public let errorMessage: String?
+    public let trackersCount: Int?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -171,6 +174,9 @@ public struct EngineTorrentResponse: Codable, Equatable, Sendable {
         case finished
         case bufferedRanges = "buffered_ranges"
         case files
+        case statusMessage = "status_message"
+        case errorMessage = "error_message"
+        case trackersCount = "trackers_count"
     }
 
     public var formattedDownloadSpeed: String {
@@ -260,17 +266,28 @@ public struct SidecarClient: Sendable {
         return try JSONDecoder().decode(EngineTorrentResponse.self, from: data)
     }
 
-    public func submitMagnet(_ magnetURI: String, trackers: [String] = []) async throws -> EngineTorrentResponse {
+    public func submitMagnet(
+        _ magnetURI: String,
+        trackers: [String] = [],
+        asyncInit: Bool = false
+    ) async throws -> EngineTorrentResponse {
         struct Payload: Encodable {
             let magnet: String
             let trackers: [String]?
+            let async_init: Bool
         }
         var req = URLRequest(url: baseURL.appendingPathComponent("api/v1/torrents"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 55.0
+        req.timeoutInterval = asyncInit ? 15.0 : 55.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         applyAuth(to: &req)
-        req.httpBody = try JSONEncoder().encode(Payload(magnet: magnetURI, trackers: trackers.isEmpty ? nil : trackers))
+        req.httpBody = try JSONEncoder().encode(
+            Payload(
+                magnet: magnetURI,
+                trackers: trackers.isEmpty ? nil : trackers,
+                async_init: asyncInit
+            )
+        )
 
         let (data, resp) = try await Self.localSession.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -278,6 +295,27 @@ public struct SidecarClient: Sendable {
             throw ZReelError.sidecarUnavailable("无法提交磁力任务至 Rust 引擎：\(msg)")
         }
         return try JSONDecoder().decode(EngineTorrentResponse.self, from: data)
+    }
+
+    /// Downloads a small subtitle file from an active torrent stream to a temporary local file for bilingual rendering.
+    public func downloadSubtitleFile(
+        infoHash: String,
+        fileIndex: Int,
+        suggestedFilename: String
+    ) async throws -> URL {
+        var req = URLRequest(url: streamURL(infoHash: infoHash, fileIndex: fileIndex))
+        req.timeoutInterval = 25.0
+        applyAuth(to: &req)
+        let (data, resp) = try await Self.localSession.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else {
+            throw ZReelError.sidecarUnavailable("无法从种子流提取外挂字幕")
+        }
+        let safeName = URL(fileURLWithPath: suggestedFilename).lastPathComponent
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ZReelSubtitles", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let outURL = dir.appendingPathComponent("\(infoHash.prefix(8))-\(fileIndex)-\(safeName)")
+        try data.write(to: outURL, options: .atomic)
+        return outURL
     }
 
     /// Pure BEP 9 metadata probe (`POST /api/v1/torrents/probe`) via DHT + UDP/HTTP/HTTPS trackers

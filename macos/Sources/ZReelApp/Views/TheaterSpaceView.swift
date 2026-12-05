@@ -118,6 +118,8 @@ struct TheaterSpaceView: View {
     @State private var isHUDVisible: Bool = true
     @State private var isHoveringControls: Bool = false
     @State private var hudHideTask: Task<Void, Never>?
+    @State private var scrubberHoverRatio: Double? = nil
+    @State private var isScrubbingBar: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -301,18 +303,22 @@ struct TheaterSpaceView: View {
                     }
 
                     Text(
-                        state.isPreparingStream
-                            ? (state.streamLoadingStageText.isEmpty ? "正在连接 P2P 引擎与做种节点..." : state.streamLoadingStageText)
-                            : (state.activeTorrentStats != nil
-                                ? "HTTP 206 流已连通，正在优先拉取片头关键帧并缓冲首帧..."
-                                : "正在缓冲媒体流...")
+                        state.activeTorrentStats?.state == "initializing"
+                            ? (state.activeTorrentStats?.statusMessage ?? state.streamLoadingStageText)
+                            : (state.isPreparingStream
+                                ? (state.streamLoadingStageText.isEmpty ? "正在连接 P2P 引擎与做种节点..." : state.streamLoadingStageText)
+                                : (snap.remuxedBytes > 0
+                                    ? "FFmpeg 已转封装 \(ByteCountFormatter.string(fromByteCount: snap.remuxedBytes, countStyle: .file))，等待 VideoToolbox 首帧解码..."
+                                    : (state.activeTorrentStats != nil
+                                        ? "HTTP 206 流已连通，正在优先拉取片头关键帧并缓冲首帧..."
+                                        : "正在缓冲媒体流...")))
                     )
                     .font(.system(size: 11.5))
                     .foregroundStyle(ZReelTheme.textSecondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 400)
+                    .frame(maxWidth: 420)
 
-                    if let torrent = state.activeTorrentStats {
+                    if let torrent = state.activeTorrentStats, torrent.state != "initializing" {
                         VStack(spacing: 6) {
                             ProgressView(value: min(1.0, max(0.0, torrent.progressRatio)))
                                 .progressViewStyle(.linear)
@@ -333,21 +339,18 @@ struct TheaterSpaceView: View {
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(ZReelTheme.textMuted)
                         }
-                    } else if state.isPreparingStream {
+                    } else if state.isPreparingStream || state.activeTorrentStats?.state == "initializing" {
                         ProgressView()
                             .progressViewStyle(.linear)
                             .tint(ZReelTheme.tungsten)
-                            .frame(width: 280)
+                            .frame(width: 300)
 
                         HStack(spacing: 10) {
-                            Text("IPv4 DHT + 公网 Tracker 并行握手中")
+                            Text("IPv4 DHT + TCP/uTP 公网 Tracker 并行握手中")
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(ZReelTheme.textMuted)
                             Button("取消") {
-                                state.playbackLaunchTask?.cancel()
-                                state.isPreparingStream = false
-                                state.streamLoadingStageText = ""
-                                state.activeSpace = .library
+                                state.cancelActiveMagnetLaunch()
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
@@ -612,50 +615,93 @@ struct TheaterSpaceView: View {
                 }
             }
 
-            // Swarm Pulse Scrubber with A-B Loop markers
+            // Swarm Pulse Scrubber with A-B Loop markers & live hover/drag time tooltip bubble
             GeometryReader { geo in
-                Canvas { ctx, size in
-                    let bgRect = CGRect(origin: .zero, size: size)
-                    ctx.fill(Path(roundedRect: bgRect, cornerRadius: 5), with: .color(.white.opacity(0.12)))
+                let totalDuration = snap.duration > 0
+                    ? snap.duration
+                    : Double((state.activePlayingMedia?.runtimeMinutes ?? 0) * 60)
 
-                    for seg in state.effectiveBufferedRanges where seg.count >= 2 {
-                        let start = max(0, min(1, seg[0]))
-                        let end = max(start, min(1, seg[1]))
-                        let r = CGRect(
-                            x: size.width * start,
-                            y: 2,
-                            width: max(3, size.width * (end - start)),
-                            height: size.height - 4
-                        )
-                        ctx.fill(Path(roundedRect: r, cornerRadius: 3), with: .color(ZReelTheme.dolbySilver.opacity(0.42)))
-                    }
+                ZStack(alignment: .leading) {
+                    Canvas { ctx, size in
+                        let bgRect = CGRect(origin: .zero, size: size)
+                        ctx.fill(Path(roundedRect: bgRect, cornerRadius: 5), with: .color(.white.opacity(0.12)))
 
-                    // A-B Loop Highlight Span
-                    if snap.duration > 0, let a = snap.abLoop.pointA {
-                        let ax = size.width * min(1, max(0, a / snap.duration))
-                        if let b = snap.abLoop.pointB {
-                            let bx = size.width * min(1, max(0, b / snap.duration))
-                            let loopRect = CGRect(x: ax, y: 0, width: max(3, bx - ax), height: size.height)
-                            ctx.fill(Path(roundedRect: loopRect, cornerRadius: 3), with: .color(ZReelTheme.doubanGreen.opacity(0.35)))
+                        for seg in state.effectiveBufferedRanges where seg.count >= 2 {
+                            let start = max(0, min(1, seg[0]))
+                            let end = max(start, min(1, seg[1]))
+                            let r = CGRect(
+                                x: size.width * start,
+                                y: 2,
+                                width: max(3, size.width * (end - start)),
+                                height: size.height - 4
+                            )
+                            ctx.fill(Path(roundedRect: r, cornerRadius: 3), with: .color(ZReelTheme.dolbySilver.opacity(0.42)))
                         }
-                        ctx.fill(Path(CGRect(x: ax - 1, y: 0, width: 2.5, height: size.height)), with: .color(ZReelTheme.doubanGreen))
-                    }
 
-                    let playedRect = CGRect(x: 0, y: 0, width: size.width * state.playbackProgressRatio, height: size.height)
-                    ctx.fill(Path(roundedRect: playedRect, cornerRadius: 5), with: .color(ZReelTheme.tungsten))
+                        // A-B Loop Highlight Span
+                        if snap.duration > 0, let a = snap.abLoop.pointA {
+                            let ax = size.width * min(1, max(0, a / snap.duration))
+                            if let b = snap.abLoop.pointB {
+                                let bx = size.width * min(1, max(0, b / snap.duration))
+                                let loopRect = CGRect(x: ax, y: 0, width: max(3, bx - ax), height: size.height)
+                                ctx.fill(Path(roundedRect: loopRect, cornerRadius: 3), with: .color(ZReelTheme.doubanGreen.opacity(0.35)))
+                            }
+                            ctx.fill(Path(CGRect(x: ax - 1, y: 0, width: 2.5, height: size.height)), with: .color(ZReelTheme.doubanGreen))
+                        }
+
+                        let playedRect = CGRect(x: 0, y: 0, width: size.width * state.playbackProgressRatio, height: size.height)
+                        ctx.fill(Path(roundedRect: playedRect, cornerRadius: 5), with: .color(ZReelTheme.tungsten))
+
+                        if let hover = scrubberHoverRatio {
+                            let hx = size.width * max(0, min(1, hover))
+                            ctx.fill(Path(CGRect(x: hx - 1, y: -1, width: 2, height: size.height + 2)), with: .color(.white.opacity(0.92)))
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let loc):
+                            scrubberHoverRatio = max(0, min(1, loc.x / max(1, geo.size.width)))
+                            bumpHUDActivity()
+                        case .ended:
+                            if !isScrubbingBar {
+                                scrubberHoverRatio = nil
+                            }
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                isScrubbingBar = true
+                                let ratio = max(0, min(1, value.location.x / max(1, geo.size.width)))
+                                scrubberHoverRatio = ratio
+                                state.playbackProgressRatio = ratio
+                            }
+                            .onEnded { value in
+                                isScrubbingBar = false
+                                let ratio = max(0, min(1, value.location.x / max(1, geo.size.width)))
+                                state.seekToRatio(ratio)
+                                scrubberHoverRatio = nil
+                            }
+                    )
+
+                    if let hover = scrubberHoverRatio {
+                        let clampedX = min(max(38, geo.size.width * hover), max(38, geo.size.width - 38))
+                        let labelText = totalDuration > 0
+                            ? formatSeconds(totalDuration * hover)
+                            : "\(Int(hover * 100))%"
+                        Text(labelText)
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(ZReelTheme.textPrimary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(ZReelTheme.void.opacity(0.94), in: Capsule())
+                            .overlay(Capsule().stroke(ZReelTheme.tungsten.opacity(0.6), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.55), radius: 6, y: 2)
+                            .position(x: clampedX, y: -16)
+                            .allowsHitTesting(false)
+                    }
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            let ratio = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                            state.playbackProgressRatio = ratio
-                        }
-                        .onEnded { value in
-                            let ratio = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                            state.seekToRatio(ratio)
-                        }
-                )
             }
             .frame(height: 12)
             .help("拖动或点击进度条跳转播放位置（灰色段为已缓存区间）")

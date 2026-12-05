@@ -25,6 +25,18 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Helpers" "$APP_BUNDL
 cp "$APP_BIN" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 cp "$ENGINE_BIN" "$APP_BUNDLE/Contents/Helpers/zreel-engine"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME" "$APP_BUNDLE/Contents/Helpers/zreel-engine"
+
+# Bundle standalone static ffmpeg into Contents/Helpers/ffmpeg when available (zero Homebrew dylib deps)
+FFMPEG_CANDIDATE="${ZREEL_BUNDLE_FFMPEG_PATH:-$HOME/.local/bin/ffmpeg}"
+if [ -x "$FFMPEG_CANDIDATE" ]; then
+    if ! otool -L "$FFMPEG_CANDIDATE" | tail -n +2 | grep -qvE '^\s*(/usr/lib/|/System/Library/)'; then
+        cp "$FFMPEG_CANDIDATE" "$APP_BUNDLE/Contents/Helpers/ffmpeg"
+        chmod +x "$APP_BUNDLE/Contents/Helpers/ffmpeg"
+        echo "✅ Bundled standalone static ffmpeg into Contents/Helpers/ffmpeg"
+    else
+        echo "ℹ️ Skipping dynamic ffmpeg ($FFMPEG_CANDIDATE); runtime will auto-detect system ffmpeg"
+    fi
+fi
 bash "$SCRIPT_DIR/generate-icon.sh" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
 
