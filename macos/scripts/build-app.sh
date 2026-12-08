@@ -104,6 +104,17 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'EOF'
                 <string>webm</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Comic Archive File</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>cbz</string>
+                <string>zip</string>
+            </array>
+        </dict>
     </array>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
