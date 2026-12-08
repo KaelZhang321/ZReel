@@ -125,6 +125,14 @@ struct TheaterSpaceView: View {
     @State private var isScrubbingBar: Bool = false
 
     var body: some View {
+        if let comic = state.activeReadingComic, let archive = state.activeComicArchive {
+            ComicReaderView(state: state, comic: comic, archive: archive)
+        } else {
+            videoTheaterBody
+        }
+    }
+
+    private var videoTheaterBody: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let inspectorWidth = min(326, max(252, w * 0.28))

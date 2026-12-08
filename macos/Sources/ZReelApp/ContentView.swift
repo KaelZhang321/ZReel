@@ -138,31 +138,66 @@ struct ContentView: View {
     }
 
     private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: URL.self) }) else {
+        let matching = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !matching.isEmpty else {
             return false
         }
-        _ = provider.loadObject(ofClass: URL.self) { url, _ in
-            guard let url else { return }
-            Task { @MainActor in
-                let ext = url.pathExtension.lowercased()
-                if ext == "torrent" {
-                    state.openTorrentFile(url)
-                } else if SubtitleParser.supportedExtensions.contains(ext) {
-                    do {
-                        try state.playerEngine.loadExternalSubtitle(url: url)
-                        state.showToast("已拖入外挂字幕：\(url.lastPathComponent)")
-                    } catch {
-                        state.showToast("字幕解析失败：\(error.localizedDescription)")
+        Task {
+            var droppedURLs: [URL] = []
+            for provider in matching {
+                let url: URL? = await withCheckedContinuation { cont in
+                    _ = provider.loadObject(ofClass: URL.self) { loaded, _ in
+                        cont.resume(returning: loaded)
                     }
-                } else if LocalDirectoryScanner.videoExtensions.contains(ext) {
-                    state.openLocalVideoFile(url)
-                } else {
+                }
+                if let url { droppedURLs.append(url) }
+            }
+            guard !droppedURLs.isEmpty else { return }
+
+            await MainActor.run {
+                var comicCandidates: [URL] = []
+                var videoDirs: [URL] = []
+
+                for url in droppedURLs {
+                    let ext = url.pathExtension.lowercased()
                     var isDir: ObjCBool = false
-                    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                        state.scanLocalDirectory(url)
+                    let existsAsDir = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+
+                    if existsAsDir {
+                        let discoveredComics = ComicBatchImporter.discoverArchives(in: [url]).archives
+                        if !discoveredComics.isEmpty {
+                            comicCandidates.append(url)
+                        }
+                        if discoveredComics.isEmpty || droppedURLs.count == 1 {
+                            let hasVideos = (try? FileManager.default.subpathsOfDirectory(atPath: url.path))?
+                                .contains(where: { LocalDirectoryScanner.videoExtensions.contains((($0 as NSString).pathExtension).lowercased()) }) ?? false
+                            if hasVideos || discoveredComics.isEmpty {
+                                videoDirs.append(url)
+                            }
+                        }
+                    } else if ZipComicArchive.supportedArchiveExtensions.contains(ext) {
+                        comicCandidates.append(url)
+                    } else if ext == "torrent" {
+                        state.openTorrentFile(url)
+                    } else if SubtitleParser.supportedExtensions.contains(ext) {
+                        do {
+                            try state.playerEngine.loadExternalSubtitle(url: url)
+                            state.showToast("已拖入外挂字幕：\(url.lastPathComponent)")
+                        } catch {
+                            state.showToast("字幕解析失败：\(error.localizedDescription)")
+                        }
+                    } else if LocalDirectoryScanner.videoExtensions.contains(ext) {
+                        state.openLocalVideoFile(url)
                     } else {
                         state.showToast("不支持的文件格式：.\(ext)")
                     }
+                }
+
+                if !comicCandidates.isEmpty {
+                    state.importComicURLs(comicCandidates)
+                }
+                for dir in videoDirs {
+                    state.scanLocalDirectory(dir)
                 }
             }
         }

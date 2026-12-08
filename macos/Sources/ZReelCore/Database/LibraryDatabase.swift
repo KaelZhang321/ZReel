@@ -54,6 +54,8 @@ public final class LibraryDatabase: @unchecked Sendable {
             release_year INTEGER NOT NULL DEFAULT 2024,
             runtime_minutes INTEGER NOT NULL DEFAULT 120,
             director TEXT NOT NULL DEFAULT '',
+            series_name TEXT NOT NULL DEFAULT '',
+            page_count INTEGER NOT NULL DEFAULT 0,
             overview TEXT NOT NULL DEFAULT '',
             accent_hex TEXT NOT NULL DEFAULT '#E8A849',
             poster_url TEXT,
@@ -270,6 +272,11 @@ public final class LibraryDatabase: @unchecked Sendable {
             try? exec("ALTER TABLE playback_progress ADD COLUMN episode_code TEXT;")
             try exec("PRAGMA user_version = 7;")
         }
+        if currentVersion < 8 {
+            try? exec("ALTER TABLE media_items ADD COLUMN series_name TEXT NOT NULL DEFAULT '';")
+            try? exec("ALTER TABLE media_items ADD COLUMN page_count INTEGER NOT NULL DEFAULT 0;")
+            try exec("PRAGMA user_version = 8;")
+        }
     }
 
     private func currentSchemaVersion() -> Int {
@@ -288,8 +295,8 @@ public final class LibraryDatabase: @unchecked Sendable {
         try exec("BEGIN IMMEDIATE TRANSACTION;")
         do {
             try runPrepared("""
-            INSERT INTO media_items (id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO media_items (id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, series_name, page_count, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 frame_code=excluded.frame_code,
                 media_type=excluded.media_type,
@@ -298,6 +305,8 @@ public final class LibraryDatabase: @unchecked Sendable {
                 release_year=excluded.release_year,
                 runtime_minutes=excluded.runtime_minutes,
                 director=excluded.director,
+                series_name=excluded.series_name,
+                page_count=excluded.page_count,
                 overview=excluded.overview,
                 accent_hex=excluded.accent_hex,
                 poster_url=COALESCE(excluded.poster_url, media_items.poster_url),
@@ -315,14 +324,16 @@ public final class LibraryDatabase: @unchecked Sendable {
                 sqlite3_bind_int(stmt, 6, Int32(item.releaseYear))
                 sqlite3_bind_int(stmt, 7, Int32(item.runtimeMinutes))
                 bindText(stmt, 8, item.director)
-                bindText(stmt, 9, item.overview)
-                bindText(stmt, 10, item.accentHex)
-                bindOptionalText(stmt, 11, item.posterURL)
-                bindOptionalText(stmt, 12, item.backdropURL)
-                if let tmdb = item.tmdbId { sqlite3_bind_int(stmt, 13, Int32(tmdb)) } else { sqlite3_bind_null(stmt, 13) }
-                bindOptionalText(stmt, 14, item.imdbId)
-                bindOptionalText(stmt, 15, item.doubanId)
-                sqlite3_bind_int(stmt, 16, Int32(item.matchConfidence))
+                bindText(stmt, 9, item.seriesName)
+                sqlite3_bind_int(stmt, 10, Int32(item.pageCount))
+                bindText(stmt, 11, item.overview)
+                bindText(stmt, 12, item.accentHex)
+                bindOptionalText(stmt, 13, item.posterURL)
+                bindOptionalText(stmt, 14, item.backdropURL)
+                if let tmdb = item.tmdbId { sqlite3_bind_int(stmt, 15, Int32(tmdb)) } else { sqlite3_bind_null(stmt, 15) }
+                bindOptionalText(stmt, 16, item.imdbId)
+                bindOptionalText(stmt, 17, item.doubanId)
+                sqlite3_bind_int(stmt, 18, Int32(item.matchConfidence))
             }
 
             try runPrepared("DELETE FROM media_items_fts WHERE id = ?;") { stmt in
@@ -332,7 +343,7 @@ public final class LibraryDatabase: @unchecked Sendable {
                 bindText(stmt, 1, item.id)
                 bindText(stmt, 2, item.title)
                 bindText(stmt, 3, item.originalTitle)
-                bindText(stmt, 4, item.director)
+                bindText(stmt, 4, item.seriesName.isEmpty ? item.director : "\(item.director) \(item.seriesName)")
                 bindText(stmt, 5, item.overview)
             }
 
@@ -456,11 +467,26 @@ public final class LibraryDatabase: @unchecked Sendable {
         }
     }
 
+    public func existingSourceURIs() throws -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT uri FROM media_sources;", -1, &stmt, nil) == SQLITE_OK else {
+            throw ZReelError.sqlExecutionFailed(lastError())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var set = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            set.insert(colText(stmt, 0))
+        }
+        return set
+    }
+
     public func fetchLowConfidenceMedia(threshold: Int = 85) throws -> [MediaItem] {
         lock.lock()
         defer { lock.unlock() }
         var stmt: OpaquePointer?
-        let sql = "SELECT id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence FROM media_items WHERE match_confidence < ? ORDER BY match_confidence ASC;"
+        let sql = "SELECT id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, series_name, page_count, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence FROM media_items WHERE match_confidence < ? ORDER BY match_confidence ASC;"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw ZReelError.sqlExecutionFailed(lastError())
         }
@@ -475,7 +501,7 @@ public final class LibraryDatabase: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var stmt: OpaquePointer?
-        let sql = "SELECT id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence FROM media_items WHERE id = ? LIMIT 1;"
+        let sql = "SELECT id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, series_name, page_count, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence FROM media_items WHERE id = ? LIMIT 1;"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw ZReelError.sqlExecutionFailed(lastError())
         }
@@ -485,19 +511,24 @@ public final class LibraryDatabase: @unchecked Sendable {
         return try decodeSingleMediaRow(stmt)
     }
 
-    public func fetchAllMedia(searchQuery: String = "") throws -> [MediaItem] {
+    public func fetchAllMedia(searchQuery: String = "", mediaType: MediaType? = nil) throws -> [MediaItem] {
         lock.lock()
         defer { lock.unlock() }
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let sql: String
         if trimmed.isEmpty {
-            sql = "SELECT id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence FROM media_items ORDER BY frame_code ASC;"
+            if mediaType != nil {
+                sql = "SELECT id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, series_name, page_count, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence FROM media_items WHERE media_type = ? ORDER BY frame_code ASC;"
+            } else {
+                sql = "SELECT id, frame_code, media_type, title, original_title, release_year, runtime_minutes, director, series_name, page_count, overview, accent_hex, poster_url, backdrop_url, tmdb_id, imdb_id, douban_id, match_confidence FROM media_items ORDER BY frame_code ASC;"
+            }
         } else {
+            let typeClause = mediaType != nil ? "AND m.media_type = ?" : ""
             sql = """
-            SELECT m.id, m.frame_code, m.media_type, m.title, m.original_title, m.release_year, m.runtime_minutes, m.director, m.overview, m.accent_hex, m.poster_url, m.backdrop_url, m.tmdb_id, m.imdb_id, m.douban_id, m.match_confidence
+            SELECT m.id, m.frame_code, m.media_type, m.title, m.original_title, m.release_year, m.runtime_minutes, m.director, m.series_name, m.page_count, m.overview, m.accent_hex, m.poster_url, m.backdrop_url, m.tmdb_id, m.imdb_id, m.douban_id, m.match_confidence
             FROM media_items m
             JOIN media_items_fts f ON m.id = f.id
-            WHERE media_items_fts MATCH ?
+            WHERE media_items_fts MATCH ? \(typeClause)
             ORDER BY m.release_year DESC;
             """
         }
@@ -508,9 +539,14 @@ public final class LibraryDatabase: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
 
+        var bindIdx: Int32 = 1
         if !trimmed.isEmpty {
             let safeQuery = trimmed.replacingOccurrences(of: "\"", with: "") + "*"
-            bindText(stmt, 1, safeQuery)
+            bindText(stmt, bindIdx, safeQuery)
+            bindIdx += 1
+        }
+        if let mediaType {
+            bindText(stmt, bindIdx, mediaType.rawValue)
         }
 
         return try assembleMediaItemsBulk(from: stmt)
@@ -545,12 +581,12 @@ public final class LibraryDatabase: @unchecked Sendable {
     private func decodeBaseMediaRow(_ stmt: OpaquePointer?) -> MediaItem {
         let id = colText(stmt, 0)
         let mediaType = MediaType(rawValue: colText(stmt, 2)) ?? .movie
-        let posterURL = sqlite3_column_type(stmt, 10) == SQLITE_NULL ? nil : colText(stmt, 10)
-        let backdropURL = sqlite3_column_type(stmt, 11) == SQLITE_NULL ? nil : colText(stmt, 11)
-        let tmdbId = sqlite3_column_type(stmt, 12) == SQLITE_NULL ? nil : Int(sqlite3_column_int(stmt, 12))
-        let imdbId = sqlite3_column_type(stmt, 13) == SQLITE_NULL ? nil : colText(stmt, 13)
-        let doubanId = sqlite3_column_type(stmt, 14) == SQLITE_NULL ? nil : colText(stmt, 14)
-        let matchConfidence = sqlite3_column_type(stmt, 15) == SQLITE_NULL ? 100 : Int(sqlite3_column_int(stmt, 15))
+        let posterURL = sqlite3_column_type(stmt, 12) == SQLITE_NULL ? nil : colText(stmt, 12)
+        let backdropURL = sqlite3_column_type(stmt, 13) == SQLITE_NULL ? nil : colText(stmt, 13)
+        let tmdbId = sqlite3_column_type(stmt, 14) == SQLITE_NULL ? nil : Int(sqlite3_column_int(stmt, 14))
+        let imdbId = sqlite3_column_type(stmt, 15) == SQLITE_NULL ? nil : colText(stmt, 15)
+        let doubanId = sqlite3_column_type(stmt, 16) == SQLITE_NULL ? nil : colText(stmt, 16)
+        let matchConfidence = sqlite3_column_type(stmt, 17) == SQLITE_NULL ? 100 : Int(sqlite3_column_int(stmt, 17))
 
         return MediaItem(
             id: id,
@@ -561,8 +597,10 @@ public final class LibraryDatabase: @unchecked Sendable {
             releaseYear: Int(sqlite3_column_int(stmt, 5)),
             runtimeMinutes: Int(sqlite3_column_int(stmt, 6)),
             director: colText(stmt, 7),
-            overview: colText(stmt, 8),
-            accentHex: colText(stmt, 9),
+            seriesName: colText(stmt, 8),
+            pageCount: Int(sqlite3_column_int(stmt, 9)),
+            overview: colText(stmt, 10),
+            accentHex: colText(stmt, 11),
             posterURL: posterURL,
             backdropURL: backdropURL,
             tmdbId: tmdbId,
@@ -611,6 +649,7 @@ public final class LibraryDatabase: @unchecked Sendable {
             SELECT id, media_id, source_type, display_name, uri, info_hash, file_index, file_size, resolution, dynamic_range, video_codec, audio_codec, has_zh_sub, peers_count, is_available
             FROM media_sources
             ORDER BY CASE source_type
+                WHEN 'zip_comic' THEN 0
                 WHEN 'local_file' THEN 0
                 WHEN 'cloud_115' THEN 1
                 WHEN 'hls_stream' THEN 2
@@ -960,6 +999,7 @@ public final class LibraryDatabase: @unchecked Sendable {
             FROM media_sources
             WHERE media_id = ?
             ORDER BY CASE source_type
+                WHEN 'zip_comic' THEN 0
                 WHEN 'local_file' THEN 0
                 WHEN 'cloud_115' THEN 1
                 WHEN 'hls_stream' THEN 2

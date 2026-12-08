@@ -1252,6 +1252,107 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(movie.releaseYear, 2023)
     }
 
+    func testZipComicArchiveNaturalSortingAndDeflateExtraction() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("zreel-zip-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let zipURL = tempDir.appendingPathComponent("SampleComic.zip")
+        let page1Payload = Data("FAKE_JPG_PAGE_01_HEADER_PAYLOAD_1234567890".utf8)
+        let page2Payload = Data("FAKE_JPG_PAGE_02_HEADER_PAYLOAD_ABCDEFGHIJ".utf8)
+        let page10Payload = Data("FAKE_JPG_PAGE_10_HEADER_PAYLOAD_ZZZZZZZZZZ".utf8)
+
+        try createZipArchive(at: zipURL, entries: [
+            ("chapter1/10.jpg", page10Payload),
+            ("chapter1/2.jpg", page2Payload),
+            ("chapter1/1.jpg", page1Payload),
+            ("__MACOSX/chapter1/._1.jpg", Data("junk".utf8)),
+            ("chapter1/readme.txt", Data("ignore me".utf8))
+        ])
+
+        let archive = try ZipComicArchive.open(at: zipURL)
+        XCTAssertEqual(archive.pages.map(\.fileName), ["1.jpg", "2.jpg", "10.jpg"])
+        XCTAssertEqual(try archive.extractPageData(at: 0), page1Payload)
+        XCTAssertEqual(try archive.extractPageData(at: 1), page2Payload)
+        XCTAssertEqual(try archive.extractPageData(at: 2), page10Payload)
+    }
+
+    func testComicBatchImporterRecursivelyImportsFoldersAndDeduplicates() throws {
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("zreel-batch-comics-\(UUID().uuidString)")
+        let seriesDir = tempRoot.appendingPathComponent("SlamDunk")
+        let miscDir = tempRoot.appendingPathComponent("Misc")
+        let coversDir = tempRoot.appendingPathComponent("Covers")
+        try FileManager.default.createDirectory(at: seriesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: miscDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let vol1 = seriesDir.appendingPathComponent("Vol.01_1990.zip")
+        let vol2 = seriesDir.appendingPathComponent("Vol.02.cbz")
+        let nonComic = miscDir.appendingPathComponent("docs_only.zip")
+        let imgPayload = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46])
+
+        try createZipArchive(at: vol1, entries: [("001.jpg", imgPayload), ("002.jpg", imgPayload)])
+        try createZipArchive(at: vol2, entries: [("01.png", imgPayload), ("02.png", imgPayload), ("03.png", imgPayload)])
+        try createZipArchive(at: nonComic, entries: [("notes.txt", Data("no images here".utf8))])
+
+        let db = try LibraryDatabase(path: ":memory:")
+
+        let report1 = try ComicBatchImporter.importComics(
+            from: [tempRoot],
+            database: db,
+            coverCacheDirectory: coversDir
+        )
+
+        XCTAssertEqual(report1.scannedArchiveCount, 3)
+        XCTAssertEqual(report1.importedItems.count, 2)
+        XCTAssertEqual(report1.skippedNonComicCount, 1)
+        XCTAssertEqual(report1.skippedDuplicateCount, 0)
+        XCTAssertTrue(report1.errors.isEmpty)
+
+        let comics = try db.fetchAllMedia(mediaType: .comic)
+        XCTAssertEqual(comics.count, 2)
+        XCTAssertEqual(comics[0].seriesName, "SlamDunk")
+        XCTAssertEqual(comics[0].pageCount, 2)
+        XCTAssertEqual(comics[0].releaseYear, 1990)
+        XCTAssertNotNil(comics[0].posterURL)
+        if let posterURLStr = comics[0].posterURL, let fileURL = URL(string: posterURLStr) {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        }
+        XCTAssertEqual(comics[1].pageCount, 3)
+
+        let ftsMatches = try db.fetchAllMedia(searchQuery: "SlamDunk", mediaType: .comic)
+        XCTAssertEqual(ftsMatches.count, 2)
+
+        let report2 = try ComicBatchImporter.importComics(
+            from: [tempRoot],
+            database: db,
+            coverCacheDirectory: coversDir
+        )
+        XCTAssertEqual(report2.importedItems.count, 0)
+        XCTAssertEqual(report2.skippedDuplicateCount, 2)
+        XCTAssertEqual(report2.skippedNonComicCount, 1)
+    }
+
+    private func createZipArchive(at destinationURL: URL, entries: [(String, Data)]) throws {
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("zreel-zip-stage-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        for (relPath, data) in entries {
+            let fileURL = staging.appendingPathComponent(relPath)
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: fileURL)
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        proc.currentDirectoryURL = staging
+        proc.arguments = ["-r", "-q", destinationURL.path, "."]
+        try proc.run()
+        proc.waitUntilExit()
+        XCTAssertEqual(proc.terminationStatus, 0, "Failed to create test zip at \(destinationURL.path)")
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

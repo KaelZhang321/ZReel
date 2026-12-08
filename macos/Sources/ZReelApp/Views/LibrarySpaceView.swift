@@ -255,6 +255,29 @@ struct LibrarySpaceView: View {
 
                 if showExpandedTools {
                     Button {
+                        state.pickAndImportZipComics()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if state.isImportingComics {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "books.vertical.fill")
+                            }
+                            Text(state.isImportingComics ? "导入中..." : "导入漫画")
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(ZReelTheme.hairline, lineWidth: 1))
+                        .foregroundStyle(ZReelTheme.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.isImportingComics)
+                    .fixedSize()
+                    .help("批量导入 .zip / .cbz 漫画及包含 ZIP 漫画的文件夹 (⌘⇧I)")
+
+                    Button {
                         state.pickAndScanLocalDirectory()
                     } label: {
                         Label("扫描目录", systemImage: "folder.badge.plus")
@@ -294,6 +317,7 @@ struct LibrarySpaceView: View {
                 }
 
                 Menu {
+                    Button("批量导入 ZIP 漫画 / 文件夹...") { state.pickAndImportZipComics() }
                     Button("扫描本地电影/剧集文件夹...") { state.pickAndScanLocalDirectory() }
                     Button("扫描 115 云盘目录全部入库...") { state.showingCloud115Sheet = true }
                     if !state.watchedCloud115Folders.isEmpty {
@@ -473,6 +497,9 @@ struct LibrarySpaceView: View {
                             quickEmptyAction("扫描本地电影文件夹", icon: "folder.badge.plus") {
                                 state.pickAndScanLocalDirectory()
                             }
+                            quickEmptyAction("批量导入 ZIP 漫画 / 文件夹", icon: "books.vertical") {
+                                state.pickAndImportZipComics()
+                            }
                             quickEmptyAction("前往磁力猎手浏览器", icon: "safari") {
                                 state.activeSpace = .browser
                             }
@@ -562,6 +589,12 @@ struct LibrarySpaceView: View {
                     }
                 }
 
+                if media.mediaType == .comic {
+                    badge("ZIP 漫画 · \(media.pageCount) 页", color: ZReelTheme.tungsten, mono: true)
+                    if !media.seriesName.isEmpty {
+                        badge("目录：\(media.seriesName)", color: ZReelTheme.doubanGreen)
+                    }
+                }
                 if !media.episodes.isEmpty {
                     tvSeasonsAndEpisodesSection(media)
                 }
@@ -576,6 +609,12 @@ struct LibrarySpaceView: View {
         VStack(alignment: .leading, spacing: 10) {
             FlowLayout(spacing: 6, rowSpacing: 6) {
                 badge("已入库 · \(media.sources.count) 源", color: ZReelTheme.doubanGreen)
+                if media.mediaType == .comic {
+                    badge("ZIP 漫画 · \(media.pageCount) 页", color: ZReelTheme.tungsten, mono: true)
+                    if !media.seriesName.isEmpty {
+                        badge("目录：\(media.seriesName)", color: ZReelTheme.doubanGreen)
+                    }
+                }
                 if !media.episodes.isEmpty {
                     let seasons = Set(media.episodes.map(\.seasonNumber)).count
                     badge("剧集 · 共 \(seasons) 季 \(media.episodes.count) 集", color: .cyan, mono: true)
@@ -655,7 +694,9 @@ struct LibrarySpaceView: View {
                 let prefer115 = bestSrc?.sourceType == .cloud115
                 let resumeEp = resolveResumeEpisode(for: media)
                 Button {
-                    if let ep = resumeEp {
+                    if media.mediaType == .comic {
+                        state.openComic(media)
+                    } else if let ep = resumeEp {
                         state.activePlayingMedia = media
                         state.activeEpisodeList = media.episodes
                         state.playEpisode(ep)
@@ -664,8 +705,11 @@ struct LibrarySpaceView: View {
                     }
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: prefer115 ? "icloud.and.arrow.down.fill" : "play.fill")
-                        if let ep = resumeEp {
+                        Image(systemName: media.mediaType == .comic ? "book.pages.fill" : (prefer115 ? "icloud.and.arrow.down.fill" : "play.fill"))
+                        if media.mediaType == .comic {
+                            let savedPage = Int(media.activity.progressSeconds)
+                            Text(savedPage > 0 ? "继续阅读 第 \(savedPage + 1) 页" : "立即阅读 (\(media.pageCount) 页)")
+                        } else if let ep = resumeEp {
                             Text("继续观看 \(ep.codeLabel)")
                         } else if let progress = media.activity.formattedProgress {
                             Text(prefer115 ? "115 继续播放 \(progress)" : "继续播放 \(progress)")
@@ -966,6 +1010,7 @@ struct LibrarySpaceView: View {
         case .hlsStream: return "HLS"
         case .torrent: return "种子"
         case .magnet: return "磁力"
+        case .zipComic: return "ZIP 漫画"
         }
     }
 
@@ -1102,20 +1147,21 @@ struct LibrarySpaceView: View {
     }
 
     private func sourceCartridge(media: MediaItem, source: MediaSource) -> some View {
-        let isLocal = source.sourceType == .localFile
+        let isLocal = source.sourceType == .localFile || source.sourceType == .zipComic
+        let isZipComic = source.sourceType == .zipComic
         let isCloud115 = source.sourceType == .cloud115
         let isHLS = source.sourceType == .hlsStream
         let localExists = isLocal ? (state.sourceAvailabilityMap[source.uri] ?? source.isAvailable) : true
         let badgeColor: Color = (isCloud115 || isHLS)
             ? .cyan
             : (isLocal ? (localExists ? ZReelTheme.doubanGreen : Color.orange) : ZReelTheme.tungsten)
-        let iconName = isCloud115
-            ? "icloud.fill"
-            : (isHLS ? "play.tv.fill" : (isLocal ? "internaldrive.fill" : "dot.radiowaves.left.and.right"))
-        let statusTag = isCloud115
-            ? "● 115 云端"
-            : (isHLS ? "● HLS 点播" : (isLocal ? (localExists ? "● 就绪" : "● 离线") : "● 磁力流"))
-        let playLabel = isCloud115 ? "▶ 115 播" : (isHLS ? "▶ HLS 播" : (isLocal ? "▶ 播放" : "▶ 秒播"))
+        let iconName = isZipComic
+            ? "doc.zipper"
+            : (isCloud115 ? "icloud.fill" : (isHLS ? "play.tv.fill" : (isLocal ? "internaldrive.fill" : "dot.radiowaves.left.and.right")))
+        let statusTag = isZipComic
+            ? "● 本地 ZIP"
+            : (isCloud115 ? "● 115 云端" : (isHLS ? "● HLS 点播" : (isLocal ? (localExists ? "● 就绪" : "● 离线") : "● 磁力流")))
+        let playLabel = isZipComic ? "阅读" : (isCloud115 ? "▶ 115 播" : (isHLS ? "▶ HLS 播" : (isLocal ? "▶ 播放" : "▶ 秒播")))
         let isHovered = hoveredSourceId == source.id
 
         return HStack(spacing: 6) {
