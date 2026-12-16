@@ -25,6 +25,15 @@ public enum ZReelError: LocalizedError, Sendable {
 public enum MediaType: String, Codable, CaseIterable, Sendable {
     case movie
     case tv
+    case comic
+
+    public var displayName: String {
+        switch self {
+        case .movie: return "电影"
+        case .tv: return "剧集"
+        case .comic: return "漫画"
+        }
+    }
 }
 
 public enum SourceType: String, Codable, CaseIterable, Sendable {
@@ -33,6 +42,7 @@ public enum SourceType: String, Codable, CaseIterable, Sendable {
     case torrent
     case cloud115 = "cloud_115"
     case hlsStream = "hls_stream"
+    case zipComic = "zip_comic"
 }
 
 public enum WatchStatus: String, Codable, CaseIterable, Sendable {
@@ -147,6 +157,12 @@ public struct MediaSource: Identifiable, Hashable, Codable, Sendable {
     }
 
     public var technicalSummary: String {
+        if sourceType == .zipComic {
+            var parts = ["ZIP 漫画"]
+            if !resolution.isEmpty { parts.append(resolution) }
+            if fileSize > 0 { parts.append(formattedSize) }
+            return parts.joined(separator: " · ")
+        }
         var parts = [resolution]
         if dynamicRange != "SDR" { parts.append(dynamicRange) }
         parts.append(videoCodec)
@@ -204,6 +220,8 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
     public var releaseYear: Int
     public var runtimeMinutes: Int
     public var director: String
+    public var seriesName: String
+    public var pageCount: Int
     public var cast: [String]
     public var overview: String
     public var accentHex: String
@@ -227,6 +245,8 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
         releaseYear: Int = 2024,
         runtimeMinutes: Int = 120,
         director: String = "",
+        seriesName: String = "",
+        pageCount: Int = 0,
         cast: [String] = [],
         overview: String = "",
         accentHex: String = "#E8A849",
@@ -249,6 +269,8 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
         self.releaseYear = releaseYear
         self.runtimeMinutes = runtimeMinutes
         self.director = director
+        self.seriesName = seriesName
+        self.pageCount = pageCount
         self.cast = cast
         self.overview = overview
         self.accentHex = accentHex
@@ -282,6 +304,36 @@ public struct MediaItem: Identifiable, Hashable, Codable, Sendable {
 
     public var needsManualReview: Bool {
         matchConfidence < 85
+    }
+}
+
+public struct ComicImportReport: Sendable {
+    public let scannedArchiveCount: Int
+    public let importedItems: [MediaItem]
+    public let skippedDuplicateCount: Int
+    public let skippedNonComicCount: Int
+    public let errors: [String]
+
+    public init(
+        scannedArchiveCount: Int,
+        importedItems: [MediaItem],
+        skippedDuplicateCount: Int,
+        skippedNonComicCount: Int,
+        errors: [String]
+    ) {
+        self.scannedArchiveCount = scannedArchiveCount
+        self.importedItems = importedItems
+        self.skippedDuplicateCount = skippedDuplicateCount
+        self.skippedNonComicCount = skippedNonComicCount
+        self.errors = errors
+    }
+
+    public var summaryText: String {
+        var parts = ["成功导入 \(importedItems.count) 本漫画"]
+        if skippedDuplicateCount > 0 { parts.append("跳过已存在 \(skippedDuplicateCount)") }
+        if skippedNonComicCount > 0 { parts.append("跳过无图片包 \(skippedNonComicCount)") }
+        if !errors.isEmpty { parts.append("异常 \(errors.count)") }
+        return parts.joined(separator: " · ")
     }
 }
 

@@ -203,6 +203,12 @@ extension AppState {
     }
 
     func play(media: MediaItem, source: MediaSource? = nil) {
+        if media.mediaType == .comic || source?.sourceType == .zipComic {
+            openComic(media)
+            return
+        }
+        activeReadingComic = nil
+        activeComicArchive = nil
         playbackLaunchTask?.cancel()
         playbackLaunchTask = nil
 
@@ -453,7 +459,7 @@ extension AppState {
             for src in sources {
                 group.addTask {
                     switch src.sourceType {
-                    case .localFile:
+                    case .localFile, .zipComic:
                         let ok = FileManager.default.fileExists(atPath: src.uri)
                         return (src.id, ok ? 1 : -1)
                     case .hlsStream, .cloud115:

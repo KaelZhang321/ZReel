@@ -34,6 +34,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     case all = "全部"
     case movies = "电影"
     case tv = "剧集"
+    case comics = "漫画"
     case favorites = "收藏"
     case wanted = "想看"
     case watching = "在看"
@@ -187,6 +188,13 @@ final class AppState {
     var subtitleOffsetSeconds: Double = 0
     var showingInspector: Bool = false
     var isAlwaysOnTop: Bool = false
+
+    // ZIP/CBZ Comic Batch Import & Built-in Darkroom Reader
+    var isImportingComics: Bool = false
+    var lastComicImportReport: ComicImportReport?
+    var activeReadingComic: MediaItem?
+    var activeComicArchive: ZipComicArchive?
+    var currentComicPageIndex: Int = 0
 
     // Online Subtitles & DLNA Casting
     var onlineSubtitles: [OnlineSubtitleResult] = []
@@ -364,6 +372,7 @@ final class AppState {
         case .all: base = mediaItems
         case .movies: base = mediaItems.filter { $0.mediaType == .movie }
         case .tv: base = mediaItems.filter { $0.mediaType == .tv }
+        case .comics: base = mediaItems.filter { $0.mediaType == .comic }
         case .favorites: base = mediaItems.filter { $0.activity.isFavorite }
         case .wanted: base = mediaItems.filter { $0.activity.watchStatus == .wanted }
         case .watching: base = mediaItems.filter { $0.activity.watchStatus == .watching }
@@ -390,6 +399,7 @@ final class AppState {
                 $0.title.localizedCaseInsensitiveContains(searchNeedle)
                     || $0.originalTitle.localizedCaseInsensitiveContains(searchNeedle)
                     || $0.director.localizedCaseInsensitiveContains(searchNeedle)
+                    || $0.seriesName.localizedCaseInsensitiveContains(searchNeedle)
                     || $0.cast.contains(where: { $0.localizedCaseInsensitiveContains(searchNeedle) })
                     || String($0.releaseYear).contains(searchNeedle)
             }
@@ -415,7 +425,7 @@ final class AppState {
     }
 
     var showMiniStage: Bool {
-        activePlayingMedia != nil && activeSpace != .theater
+        activePlayingMedia != nil && activeReadingComic == nil && activeSpace != .theater
     }
 
     var effectiveBufferedRanges: [[Double]] {

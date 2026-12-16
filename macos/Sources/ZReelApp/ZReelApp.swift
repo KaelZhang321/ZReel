@@ -46,6 +46,11 @@ struct ZReelApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
 
+                Button("批量导入 ZIP 漫画 / 文件夹...") {
+                    state.pickAndImportZipComics()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+
                 Button("暗房控制台 / 设置...") {
                     state.showingSettings.toggle()
                 }
@@ -79,6 +84,8 @@ struct ZReelApp: App {
             let ext = url.pathExtension.lowercased()
             if ext == "torrent" {
                 state.openTorrentFile(url)
+            } else if ZipComicArchive.supportedArchiveExtensions.contains(ext) {
+                state.importComicURLs([url])
             } else if LocalDirectoryScanner.videoExtensions.contains(ext) {
                 state.openLocalVideoFile(url)
             }

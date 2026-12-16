@@ -27,6 +27,19 @@ public actor PosterDiskCache {
             return mem
         }
 
+        // Local file path or file:// URL (e.g. extracted ZIP comic cover cache)
+        if urlString.hasPrefix("file://") || urlString.hasPrefix("/") {
+            let localPath = urlString.hasPrefix("file://")
+                ? (URL(string: urlString)?.path ?? urlString)
+                : urlString
+            if FileManager.default.fileExists(atPath: localPath),
+               let img = NSImage(contentsOfFile: localPath) {
+                memoryCache.setObject(img, forKey: key as NSString)
+                return img
+            }
+            return nil
+        }
+
         let fileURL = diskDirectory.appendingPathComponent("\(key).img")
         if FileManager.default.fileExists(atPath: fileURL.path),
            let data = try? Data(contentsOf: fileURL),

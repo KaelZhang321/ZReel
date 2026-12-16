@@ -143,6 +143,7 @@ struct WatchHistorySheetView: View {
     private func sourceBadgeLabel(_ type: SourceType) -> String {
         switch type {
         case .localFile: return "本地"
+        case .zipComic: return "漫画"
         case .cloud115: return "115"
         case .hlsStream: return "HLS"
         case .torrent: return "种子"
@@ -152,7 +153,7 @@ struct WatchHistorySheetView: View {
 
     private func sourceBadgeColor(_ type: SourceType) -> Color {
         switch type {
-        case .localFile: return ZReelTheme.doubanGreen
+        case .localFile, .zipComic: return ZReelTheme.doubanGreen
         case .cloud115, .hlsStream: return .cyan
         case .torrent, .magnet: return ZReelTheme.tungsten
         }
