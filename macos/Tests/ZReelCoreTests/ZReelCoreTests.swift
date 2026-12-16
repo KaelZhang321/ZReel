@@ -1252,6 +1252,199 @@ final class ZReelCoreTests: XCTestCase {
         XCTAssertEqual(movie.releaseYear, 2023)
     }
 
+    func testCloud115FiltersSmallAdsCompanionClipsAndMergesDuplicateMovies() throws {
+        let scanned: [Cloud115ScannedVideo] = [
+            // Tiny 25MB ad clip -> dropped
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "a1", categoryId: "100", pickCode: "pc_ad1", name: "奥本海默.mp4", sizeBytes: 25_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["电影", "奥本海默.2023"]
+            ),
+            // Keyword promo clip even if 200MB -> dropped
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "a2", categoryId: "100", pickCode: "pc_ad2", name: "最新电影地址发布页防走丢.mp4", sizeBytes: 200_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["电影", "奥本海默.2023"]
+            ),
+            // Same-folder 250MB bonus clip next to 18GB feature -> pruned (< 25% & < 800MB)
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "a3", categoryId: "100", pickCode: "pc_clip", name: "Oppenheimer.2023.extra.clip.mkv", sizeBytes: 250_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["电影", "奥本海默.2023"]
+            ),
+            // Main 4K feature (18GB)
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "m1", categoryId: "100", pickCode: "pc_4k", name: "奥本海默.2023.2160p.HDR.mkv", sizeBytes: 18_000_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["电影", "奥本海默.2023"]
+            ),
+            // Second legitimate 1080p version in another folder (4GB) -> merged as alternate source, NOT a duplicate card!
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "m2", categoryId: "200", pickCode: "pc_1080", name: "奥本海默.2023.1080p.mkv", sizeBytes: 4_000_000_000, isDirectory: false, isVideo: true),
+                folderPath: ["电影", "1080p备份"]
+            )
+        ]
+
+        let grouped = Cloud115Service.groupScannedVideos(scanned)
+        XCTAssertEqual(grouped.count, 1)
+        let only = try XCTUnwrap(grouped.first)
+        XCTAssertEqual(only.title, "奥本海默")
+        XCTAssertEqual(only.primaryFile.pickCode, "pc_4k")
+        XCTAssertEqual(only.alternateFiles.map(\.pickCode), ["pc_1080"])
+    }
+
+    func testRealWorldChineseReleasesDurationFilteringAndTVGrouping() throws {
+        // 1. Short-duration ad videos are filtered even if file size is large; safe folders like "Spider-Man" are NOT skipped
+        XCTAssertFalse(Cloud115Service.isJunkFolderName("Spider-Man (2002)"))
+        XCTAssertTrue(Cloud115Service.isJunkFolderName("SP"))
+        XCTAssertTrue(Cloud115Service.isJunkOrAdVideo(fileName: "Movie.mp4", sizeBytes: 300_000_000, durationSeconds: 95, isEpisode: false))
+        XCTAssertTrue(Cloud115Service.isJunkOrAdVideo(fileName: "S01E01.mp4", sizeBytes: 120_000_000, durationSeconds: 60, isEpisode: true))
+        XCTAssertTrue(Cloud115Service.isJunkOrAdVideo(fileName: "[DBD-Raws][花束般的恋爱][特典映像][01][480P][DVDRip].mkv", sizeBytes: 220_000_000, isEpisode: false))
+
+        // 2. Real-world Chinese movie & TV filename cleaning
+        XCTAssertEqual(MediaFilenameParser.parse("阳光电影dygod.org.初吻.2025.HD.1080P.日语中字.mkv").cleanTitle, "初吻")
+        XCTAssertEqual(MediaFilenameParser.parse("追捕.HD1280超清国日三语中字.mp4").cleanTitle, "追捕")
+        XCTAssertEqual(MediaFilenameParser.parse("七武士.BD720P超清日语中字.mp4").cleanTitle, "七武士")
+        XCTAssertEqual(MediaFilenameParser.parse("情书BD国日粤3语中字[电影天堂www.dy2018.com].mkv").cleanTitle, "情书")
+        XCTAssertEqual(MediaFilenameParser.parse("[DBD-Raws][花束般的恋爱][1080P][BDRip][HEVC-10bit][FLAC].mkv").cleanTitle, "花束般的恋爱")
+        XCTAssertEqual(MediaFilenameParser.parse("人生切割术.Severance.S01E03.2022.2160p.ATVP.WEB-DL.mkv").cleanTitle, "人生切割术 Severance")
+        XCTAssertEqual(MediaFilenameParser.parse("神探夏洛克.Sherlock.S03E03.2014.BD1080P.mkv").cleanTitle, "神探夏洛克 Sherlock")
+        XCTAssertEqual(MediaFilenameParser.parse("[电影天堂www.dy2018.com]不死法医 第一季第01集[中英双字].mp4").cleanTitle, "不死法医")
+        XCTAssertEqual(MediaFilenameParser.parse("不死法医01.mp4").cleanTitle, "不死法医")
+        XCTAssertEqual(MediaFilenameParser.parse("阳光电影dygod.org.帝王计划：怪兽遗产第一季01集中英双字.mkv").cleanTitle, "帝王计划：怪兽遗产")
+        XCTAssertEqual(MediaFilenameParser.parse("摩登家庭.H265.1080P.SE04.24.mkv").cleanTitle, "摩登家庭")
+        XCTAssertEqual(MediaFilenameParser.parse("破产姐妹 全6季").cleanTitle, "破产姐妹")
+        XCTAssertEqual(MediaFilenameParser.parse("英雄全四季").cleanTitle, "英雄")
+        XCTAssertEqual(MediaFilenameParser.parse("邪恶力量 S01-S14 Supernatural").cleanTitle, "邪恶力量")
+
+        // 3. Episode extraction for SE04.24, 第一季01集, 不死法医01, and S02E01 folder fallback
+        let seMod = try XCTUnwrap(EpisodeOrderingService.extractSeasonAndEpisode(from: "摩登家庭.H265.1080P.SE04.24.mkv"))
+        XCTAssertEqual(seMod.season, 4)
+        XCTAssertEqual(seMod.episode, 24)
+
+        let seMon = try XCTUnwrap(EpisodeOrderingService.extractSeasonAndEpisode(from: "阳光电影dygod.org.帝王计划：怪兽遗产第一季01集中英双字.mkv"))
+        XCTAssertEqual(seMon.season, 1)
+        XCTAssertEqual(seMon.episode, 1)
+
+        let gotInferred = EpisodeOrderingService.inferSeriesTitleAndYear(
+            filename: "S02E01.The.North.Remembers.BDRemux.mkv",
+            folderPath: ["美剧", "权力的游戏", "中英双语字幕二"]
+        )
+        XCTAssertEqual(gotInferred.title, "权力的游戏")
+
+        // 4. Grouping: 不死法医 第一季第01集 + 不死法医02 + 不死法医10 -> ONE single TV series with 3 episodes!
+        let scanned: [Cloud115ScannedVideo] = [
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "f1", categoryId: "c1", pickCode: "pc1", name: "[电影天堂www.dy2018.com]不死法医 第一季第01集[中英双字].mp4", sizeBytes: 450_000_000, durationSeconds: 2600, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "不死法医"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "f2", categoryId: "c1", pickCode: "pc2", name: "不死法医02.mp4", sizeBytes: 490_000_000, durationSeconds: 2600, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "不死法医"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "f3", categoryId: "c1", pickCode: "pc3", name: "不死法医10.mp4", sizeBytes: 480_000_000, durationSeconds: 2600, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "不死法医"]
+            )
+        ]
+        let grouped = Cloud115Service.groupScannedVideos(scanned)
+        XCTAssertEqual(grouped.count, 1)
+        XCTAssertEqual(grouped[0].mediaType, .tv)
+        XCTAssertEqual(grouped[0].title, "不死法医")
+        XCTAssertEqual(grouped[0].episodes.map(\.episodeNumber), [1, 2, 10])
+
+        // 5. IMDb ASCII extractor rejects numeric/site/codec noise
+        XCTAssertEqual(IMDbLookupService.extractMeaningfulEnglishQuery(from: "不死法医 第一季第01集"), "")
+        XCTAssertEqual(IMDbLookupService.extractMeaningfulEnglishQuery(from: "摩登家庭 H265 1080P"), "")
+        XCTAssertEqual(IMDbLookupService.extractMeaningfulEnglishQuery(from: "追捕 HD1280"), "")
+        XCTAssertEqual(IMDbLookupService.extractMeaningfulEnglishQuery(from: "阳光电影 dygod org 初吻"), "")
+        XCTAssertEqual(IMDbLookupService.extractMeaningfulEnglishQuery(from: "人生切割术 Severance"), "Severance")
+    }
+
+    func testCloud115FolderAssistedUnificationSingleMovieAndCollectionGuard() throws {
+        // 1. Live `files/get_info` breadcrumb parser extracts clean 115 folder suggestion
+        let fileInfoJSON = """
+        {
+          "state": true,
+          "data": {
+            "file_name": "S02E01.The.North.Remembers.BDRemux.mkv",
+            "pick_code": "pc_got_s2e1",
+            "paths": [
+              {"file_id": "0", "file_name": "根目录"},
+              {"file_id": "10", "file_name": "美剧"},
+              {"file_id": "20", "file_name": "权力的游戏 (2011)"},
+              {"file_id": "30", "file_name": "Season 2"}
+            ]
+          }
+        }
+        """
+        let info = try XCTUnwrap(Cloud115Service.parseFileInfoResponse(Data(fileInfoJSON.utf8)))
+        XCTAssertEqual(info.folderPath, ["根目录", "美剧", "权力的游戏 (2011)", "Season 2"])
+        XCTAssertEqual(info.suggestedTitles, ["权力的游戏"])
+        XCTAssertEqual(info.dedicatedFolderNode, Cloud115PathNode(cid: "20", name: "权力的游戏 (2011)"))
+
+        let bbSE = try XCTUnwrap(EpisodeOrderingService.extractSeasonAndEpisode(
+            from: "绝命毒师.Breaking Bad Season.BD.DTS.HEVC.1080P.English.简英双语字幕.SE01.01.mkv"
+        ))
+        XCTAssertEqual(bbSE.season, 1)
+        XCTAssertEqual(bbSE.episode, 1)
+
+        // Verify `files/video` JSON shape (`file_name`, `file_id`, `parent_id`) and array `data: [{...}]` shape
+        let videoInfoJSON = """
+        {"state": true, "file_name": "绝命毒师.Breaking Bad Season.BD.DTS.HEVC.1080P.English.简英双语字幕.SE01.01.mkv", "file_id": "99887766", "parent_id": "55443322", "pick_code": "bari03llv2w3488gu"}
+        """
+        let vInfo = try XCTUnwrap(Cloud115Service.parseFileInfoResponse(Data(videoInfoJSON.utf8)))
+        XCTAssertEqual(vInfo.fileId, "99887766")
+        XCTAssertEqual(vInfo.parentCID, "55443322")
+        XCTAssertTrue(vInfo.fileName.contains("SE01.01"))
+
+        let arrayDataJSON = """
+        {"state": true, "data": [{"file_name": "真爱如血.1080P.H265.SE07.10.mkv", "cid": "77665544", "paths": [{"file_id": "0", "file_name": "根目录"}, {"file_id": "77665544", "file_name": "真爱如血"}]}]}
+        """
+        let aInfo = try XCTUnwrap(Cloud115Service.parseFileInfoResponse(Data(arrayDataJSON.utf8)))
+        XCTAssertEqual(aInfo.parentCID, "77665544")
+        XCTAssertEqual(aInfo.dedicatedFolderNode, Cloud115PathNode(cid: "77665544", name: "真爱如血"))
+
+        // 2. Heterogeneous episode names inside the SAME 115 show folder unify into ONE series named after the 115 folder!
+        let scanned: [Cloud115ScannedVideo] = [
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "1", categoryId: "c_show", pickCode: "pc_e1", name: "[电影天堂www.dy2018.com]不死法医 第一季第01集[中英双字].mp4", sizeBytes: 450_000_000, durationSeconds: 2600, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "不死法医 (2014)"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "2", categoryId: "c_show", pickCode: "pc_e2", name: "永恒.Forever.S01E02.1080p.WEB-DL.mkv", sizeBytes: 1_200_000_000, durationSeconds: 2600, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "不死法医 (2014)"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "3", categoryId: "c_show", pickCode: "pc_e3", name: "不死法医03.mp4", sizeBytes: 480_000_000, durationSeconds: 2600, isDirectory: false, isVideo: true),
+                folderPath: ["美剧", "不死法医 (2014)"]
+            ),
+            // 3. Dedicated single-movie folder adopts clean Chinese folder title over English filename
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "4", categoryId: "c_mov1", pickCode: "pc_m1", name: "We.Made.a.Beautiful.Bouquet.2021.2160p.WEB-DL.mkv", sizeBytes: 8_500_000_000, durationSeconds: 7400, isDirectory: false, isVideo: true),
+                folderPath: ["日本电影", "花束般的恋爱 (2021)"]
+            ),
+            // 4. Multi-movie collection folder keeps individual movie titles (must NOT collapse into "岩井俊二合集")
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "5", categoryId: "c_col", pickCode: "pc_c1", name: "情书.1995.1080p.mkv", sizeBytes: 3_200_000_000, durationSeconds: 7000, isDirectory: false, isVideo: true),
+                folderPath: ["日本电影", "岩井俊二合集"]
+            ),
+            Cloud115ScannedVideo(
+                file: Cloud115FileItem(fileId: "6", categoryId: "c_col", pickCode: "pc_c2", name: "燕尾蝶.1996.1080p.mkv", sizeBytes: 3_500_000_000, durationSeconds: 8800, isDirectory: false, isVideo: true),
+                folderPath: ["日本电影", "岩井俊二合集"]
+            )
+        ]
+
+        let grouped = Cloud115Service.groupScannedVideos(scanned)
+        XCTAssertEqual(grouped.count, 4)
+
+        let forever = try XCTUnwrap(grouped.first { $0.mediaType == .tv })
+        XCTAssertEqual(forever.title, "不死法医")
+        XCTAssertEqual(forever.releaseYear, 2014)
+        XCTAssertEqual(forever.episodes.map(\.episodeNumber), [1, 2, 3])
+        XCTAssertEqual(forever.folderPath, ["美剧", "不死法医 (2014)"])
+
+        let movies = grouped.filter { $0.mediaType == .movie }
+        let movieTitles = Set(movies.map(\.title))
+        XCTAssertEqual(movieTitles, Set(["花束般的恋爱", "情书", "燕尾蝶"]))
+    }
+
     private func gzipCompress(_ data: Data) -> Data {
         var stream = z_stream()
         deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))

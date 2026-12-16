@@ -43,7 +43,8 @@ public struct DoubanSyncSummary: Equatable, Sendable {
     }
 }
 
-public struct DoubanEnrichedMetadata: Equatable, Sendable {
+public struct DoubanEnrichedMetadata: Identifiable, Equatable, Sendable {
+    public var id: String { doubanId }
     public let doubanId: String
     public let title: String
     public let subTitle: String
@@ -210,25 +211,24 @@ public actor DoubanSyncService {
         )
     }
 
-    /// Zero-API-key rich metadata lookup via Douban public suggest + subject JSON-LD.
-    /// Ideal for Chinese/CJK titles (returns Chinese title, English `sub_title`, poster, Douban score & IMDb ID).
-    public func lookupPublicEnrichment(
+    /// Zero-API-key candidate search via Douban public suggest endpoint (supports Chinese & English titles).
+    public func searchCandidates(
         query: String,
         targetYear: Int? = nil,
         preferredType: MediaType? = nil
-    ) async -> DoubanEnrichedMetadata? {
+    ) async -> [DoubanEnrichedMetadata] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty else { return [] }
 
         let elapsed = Date().timeIntervalSince(lastRequestDate)
-        if elapsed < 1.2 {
-            try? await Task.sleep(nanoseconds: UInt64((1.2 - elapsed) * 1_000_000_000))
+        if elapsed < 0.8 {
+            try? await Task.sleep(nanoseconds: UInt64((0.8 - elapsed) * 1_000_000_000))
         }
         lastRequestDate = Date()
 
         guard let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let suggestURL = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)") else {
-            return nil
+            return []
         }
 
         var req = URLRequest(url: suggestURL)
@@ -237,12 +237,14 @@ public actor DoubanSyncService {
         req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
 
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              let base = Self.parseSuggestResponse(data: data, targetYear: targetYear, preferredType: preferredType) else {
-            return nil
+              let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+            return []
         }
+        return Self.parseSuggestCandidates(data: data, targetYear: targetYear, preferredType: preferredType)
+    }
 
-        // Best-effort subject page fetch for Douban rating, overview, director, cast, HD poster & IMDb ID
+    /// Enriches a chosen Douban candidate by fetching its subject detail page for score, votes, director, cast, overview & IMDb ID.
+    public func fetchSubjectDetails(for base: DoubanEnrichedMetadata) async -> DoubanEnrichedMetadata {
         guard let pageURL = URL(string: "https://movie.douban.com/subject/\(base.doubanId)/") else {
             return base
         }
@@ -259,11 +261,23 @@ public actor DoubanSyncService {
         return base
     }
 
-    public static func parseSuggestResponse(
+    /// Zero-API-key rich metadata lookup via Douban public suggest + subject JSON-LD.
+    /// Ideal for Chinese/CJK titles (returns Chinese title, English `sub_title`, poster, Douban score & IMDb ID).
+    public func lookupPublicEnrichment(
+        query: String,
+        targetYear: Int? = nil,
+        preferredType: MediaType? = nil
+    ) async -> DoubanEnrichedMetadata? {
+        let candidates = await searchCandidates(query: query, targetYear: targetYear, preferredType: preferredType)
+        guard let base = candidates.first else { return nil }
+        return await fetchSubjectDetails(for: base)
+    }
+
+    public static func parseSuggestCandidates(
         data: Data,
         targetYear: Int? = nil,
         preferredType: MediaType? = nil
-    ) -> DoubanEnrichedMetadata? {
+    ) -> [DoubanEnrichedMetadata] {
         struct SuggestItem: Decodable {
             let id: String
             let title: String
@@ -275,27 +289,37 @@ public actor DoubanSyncService {
         }
 
         guard let list = try? JSONDecoder().decode([SuggestItem].self, from: data), !list.isEmpty else {
-            return nil
+            return []
         }
         let mediaOnly = list.filter { $0.type == "movie" || $0.type == nil }
         let pool = mediaOnly.isEmpty ? list : mediaOnly
 
-        let best = pool.max { a, b in
+        let ranked = pool.sorted { a, b in
             let scoreA = Self.scoreSuggest(yearStr: a.year, episode: a.episode, targetYear: targetYear, preferredType: preferredType)
             let scoreB = Self.scoreSuggest(yearStr: b.year, episode: b.episode, targetYear: targetYear, preferredType: preferredType)
-            return scoreA < scoreB
-        } ?? pool[0]
+            return scoreA > scoreB
+        }
 
-        let isTV = !(best.episode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let poster = best.img.flatMap { $0.hasPrefix("http") ? $0.replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/") : nil }
-        return DoubanEnrichedMetadata(
-            doubanId: best.id,
-            title: best.title.trimmingCharacters(in: .whitespacesAndNewlines),
-            subTitle: (best.sub_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-            releaseYear: best.year.flatMap { Int($0.prefix(4)) },
-            mediaType: isTV ? .tv : (preferredType ?? .movie),
-            posterURL: poster
-        )
+        return ranked.map { item in
+            let isTV = !(item.episode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let poster = item.img.flatMap { $0.hasPrefix("http") ? $0.replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/") : nil }
+            return DoubanEnrichedMetadata(
+                doubanId: item.id,
+                title: item.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                subTitle: (item.sub_title ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                releaseYear: item.year.flatMap { Int($0.prefix(4)) },
+                mediaType: isTV ? .tv : (preferredType ?? .movie),
+                posterURL: poster
+            )
+        }
+    }
+
+    public static func parseSuggestResponse(
+        data: Data,
+        targetYear: Int? = nil,
+        preferredType: MediaType? = nil
+    ) -> DoubanEnrichedMetadata? {
+        parseSuggestCandidates(data: data, targetYear: targetYear, preferredType: preferredType).first
     }
 
     private static func scoreSuggest(

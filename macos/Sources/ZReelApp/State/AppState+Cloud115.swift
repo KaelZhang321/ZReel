@@ -505,6 +505,460 @@ extension AppState {
         }
     }
 
+    /// Expands a TV item's flat 115 `media_sources` (e.g. `绝命毒师` 61 源 / `真爱如血` 80 源 / `摩登家庭` 233 源)
+    /// into properly ordered multi-season `Episode` cards by locating its 115 show folder CID via `files/get_info`
+    /// and parsing real filenames (`SE01.01`, `SE04.24`, `S01E01`, `第01集`, etc.).
+    @discardableResult
+    func expandCloud115SourcesToEpisodes(for item: MediaItem, silent: Bool = false) async -> Int {
+        guard let database else { return 0 }
+        guard !cloud115Cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            if !silent {
+                showingCloud115Sheet = true
+                showToast("请先登录 115 网盘，再展开剧集分季选集")
+            }
+            return 0
+        }
+
+        let cloudSources = item.sources.filter { $0.sourceType == .cloud115 }
+        let sourcePickCodes: [String: MediaSource] = Dictionary(
+            cloudSources.compactMap { src in
+                guard let pc = Self.extractPickCode(fromURI: src.uri) else { return nil }
+                return (pc, src)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let existingEpPickCodes = Set(item.episodes.compactMap { Self.extractPickCode(fromURI: $0.uri) })
+        let unmappedPickCodes = sourcePickCodes.keys.filter { !existingEpPickCodes.contains($0) }
+        guard let samplePC = unmappedPickCodes.first ?? sourcePickCodes.keys.first else {
+            if !silent { showToast("《\(item.title)》全部片源已展开为分季选集") }
+            return 0
+        }
+
+        let previousScanning = isScanning115Folder
+        if !previousScanning {
+            isScanning115Folder = true
+        }
+        cloud115ScanStatusText = "正在定位《\(item.title)》的 115 剧集目录并解析分季选集..."
+        defer {
+            if !previousScanning {
+                isScanning115Folder = false
+                cloud115ScanStatusText = ""
+            }
+        }
+
+        var updated = item
+        updated.mediaType = .tv
+        var episodes = updated.episodes
+        var resolvedPickCodes = existingEpPickCodes
+        var discoveredFolderBreadcrumb = ""
+        var candidateFolderCIDs: [(cid: String, name: String, isDedicated: Bool)] = []
+        var seenFolderCIDs = Set<String>()
+
+        func appendEpisode(fileName: String, folderPath: [String], pickCode: String, fileSize: Int64) -> Bool {
+            guard let se = EpisodeOrderingService.extractSeasonAndEpisode(from: fileName, folderPath: folderPath) else {
+                return false
+            }
+            let epURI = Cloud115Service.canonicalPickCodeURI(pickCode)
+            let epId = "\(updated.id)-s\(se.season)e\(se.episode)"
+            let epTitle = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+            let ep = Episode(
+                id: epId,
+                mediaId: updated.id,
+                seasonNumber: se.season,
+                episodeNumber: se.episode,
+                title: epTitle,
+                sourceType: .cloud115,
+                uri: epURI,
+                fileSize: fileSize > 0 ? fileSize : (sourcePickCodes[pickCode]?.fileSize ?? 0)
+            )
+            episodes.removeAll { $0.id == ep.id || $0.uri == epURI }
+            episodes.append(ep)
+            resolvedPickCodes.insert(pickCode)
+            return true
+        }
+
+        // Channel 1 (Fastest & 100% proven): Search 115 drive by title / originalTitle to get real filenames & folder CIDs!
+        let searchTerms = Array(Set([item.title, item.originalTitle].map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { $0.count >= 2 }))
+        for term in searchTerms {
+            if let hits = try? await Cloud115Service.shared.searchFiles(
+                keyword: term,
+                limit: 300,
+                cookie: cloud115Cookie,
+                userAgent: cloud115UserAgent
+            ) {
+                for hit in hits {
+                    if hit.isDirectory && !hit.fileId.isEmpty && hit.fileId != "0" {
+                        if seenFolderCIDs.insert(hit.fileId).inserted {
+                            candidateFolderCIDs.append((cid: hit.fileId, name: hit.name, isDedicated: true))
+                        }
+                    } else if hit.isVideo && !hit.pickCode.isEmpty {
+                        if sourcePickCodes[hit.pickCode] != nil {
+                            _ = appendEpisode(fileName: hit.name, folderPath: [item.title], pickCode: hit.pickCode, fileSize: hit.sizeBytes)
+                            if !hit.categoryId.isEmpty && hit.categoryId != "0" && seenFolderCIDs.insert(hit.categoryId).inserted {
+                                candidateFolderCIDs.append((cid: hit.categoryId, name: item.title, isDedicated: false))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Channel 2: Query `files/video?pickcode=` + `files/get_info?file_id=` on sample pickCode to locate parent/show folder CID
+        let nextSamplePC = sourcePickCodes.keys.first(where: { !resolvedPickCodes.contains($0) }) ?? samplePC
+        if let info = await Cloud115Service.shared.fetchFileFolderInfo(
+            pickCode: nextSamplePC,
+            cookie: cloud115Cookie,
+            userAgent: cloud115UserAgent
+        ) {
+            if !info.folderPath.isEmpty {
+                discoveredFolderBreadcrumb = info.folderPath.joined(separator: " / ")
+            }
+            if !info.fileName.isEmpty {
+                _ = appendEpisode(fileName: info.fileName, folderPath: info.folderPath, pickCode: nextSamplePC, fileSize: sourcePickCodes[nextSamplePC]?.fileSize ?? 0)
+            }
+            if let dedicated = info.dedicatedFolderNode, !dedicated.cid.isEmpty, dedicated.cid != "0",
+               seenFolderCIDs.insert(dedicated.cid).inserted {
+                candidateFolderCIDs.insert((cid: dedicated.cid, name: dedicated.name, isDedicated: true), at: 0)
+            } else if !info.parentCID.isEmpty, info.parentCID != "0",
+                      seenFolderCIDs.insert(info.parentCID).inserted {
+                candidateFolderCIDs.append((cid: info.parentCID, name: item.title, isDedicated: false))
+            }
+        }
+
+        // Channel 3: Recursively scan discovered show folders to capture every episode cleanly (all seasons!)
+        if sourcePickCodes.keys.contains(where: { !resolvedPickCodes.contains($0) }) || episodes.count < sourcePickCodes.count {
+            for target in candidateFolderCIDs.prefix(4) {
+                cloud115ScanStatusText = "正在扫描 115 目录「\(target.name)」解析《\(item.title)》分季选集..."
+                if let scanned = try? await Cloud115Service.shared.scanFolderVideosRecursive(
+                    rootCID: target.cid,
+                    rootName: target.name,
+                    maxDepth: 5,
+                    maxVideos: 1500,
+                    cookie: cloud115Cookie,
+                    userAgent: cloud115UserAgent
+                ) {
+                    for vid in scanned {
+                        let pc = vid.file.pickCode
+                        let belongsToItem = sourcePickCodes[pc] != nil || target.isDedicated
+                        guard belongsToItem else { continue }
+                        _ = appendEpisode(
+                            fileName: vid.file.name,
+                            folderPath: vid.folderPath,
+                            pickCode: pc,
+                            fileSize: vid.file.sizeBytes
+                        )
+                    }
+                }
+                if !sourcePickCodes.keys.contains(where: { !resolvedPickCodes.contains($0) }) {
+                    break
+                }
+            }
+        }
+
+        // Channel 4: Direct per-pickCode filename lookup (`files/video?pickcode=`) for any remaining unmapped sources
+        let stillUnmapped = Array(sourcePickCodes.keys.filter { !resolvedPickCodes.contains($0) }.prefix(120))
+        for (idx, pc) in stillUnmapped.enumerated() {
+            if idx % 5 == 0 {
+                cloud115ScanStatusText = "正在解析《\(item.title)》剩余分集文件名 (\(idx + 1)/\(stillUnmapped.count))..."
+            }
+            guard let info = await Cloud115Service.shared.fetchFileFolderInfo(
+                pickCode: pc,
+                cookie: cloud115Cookie,
+                userAgent: cloud115UserAgent
+            ), !info.fileName.isEmpty else { continue }
+
+            if !appendEpisode(fileName: info.fileName, folderPath: info.folderPath, pickCode: pc, fileSize: sourcePickCodes[pc]?.fileSize ?? 0) {
+                let epURI = Cloud115Service.canonicalPickCodeURI(pc)
+                let fallbackNum = episodes.count + 1
+                let epTitle = URL(fileURLWithPath: info.fileName).deletingPathExtension().lastPathComponent
+                let ep = Episode(
+                    id: "\(updated.id)-s1e\(fallbackNum)",
+                    mediaId: updated.id,
+                    seasonNumber: 1,
+                    episodeNumber: fallbackNum,
+                    title: epTitle,
+                    sourceType: .cloud115,
+                    uri: epURI,
+                    fileSize: sourcePickCodes[pc]?.fileSize ?? 0
+                )
+                episodes.removeAll { $0.uri == epURI }
+                episodes.append(ep)
+                resolvedPickCodes.insert(pc)
+            }
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+
+        guard !episodes.isEmpty else {
+            if !silent {
+                showToast("未能从 115 获取《\(item.title)》的分集文件名（请确认 115 登录 Cookie 未过期，或先在 115 面板重新登录）")
+            }
+            return 0
+        }
+
+        episodes = EpisodeOrderingService.sortEpisodes(episodes)
+        updated.episodes = episodes
+        let seasonCount = Set(episodes.map(\.seasonNumber)).count
+        let totalSize = episodes.reduce(Int64(0)) { $0 + $1.fileSize }
+        let firstEp = episodes[0]
+        let parsedFirst = MediaFilenameParser.parse(firstEp.title)
+        let summarySource = MediaSource(
+            id: "115-series-\(updated.id)",
+            mediaId: updated.id,
+            sourceType: .cloud115,
+            displayName: "115 云盘剧集 · 共 \(seasonCount) 季 \(episodes.count) 集 · \(parsedFirst.resolution)",
+            uri: firstEp.uri,
+            fileSize: totalSize,
+            resolution: parsedFirst.resolution,
+            dynamicRange: parsedFirst.dynamicRange,
+            videoCodec: parsedFirst.videoCodec,
+            audioCodec: parsedFirst.audioCodec,
+            hasZhSub: parsedFirst.hasZhSub,
+            peersCount: episodes.count,
+            isAvailable: true
+        )
+        // Remove flat per-episode 115 sources that are now cleanly represented in `episodes`, keeping 1 summary source + non-115 sources
+        updated.sources.removeAll { src in
+            guard src.sourceType == .cloud115 else { return false }
+            if src.displayName.hasPrefix("115 云盘剧集") { return true }
+            if let pc = Self.extractPickCode(fromURI: src.uri), resolvedPickCodes.contains(pc) { return true }
+            return false
+        }
+        updated.sources.insert(summarySource, at: 0)
+
+        if !discoveredFolderBreadcrumb.isEmpty && (updated.overview.isEmpty || updated.overview.hasPrefix("来自 115")) {
+            updated.overview = "来自 115 网盘目录「\(discoveredFolderBreadcrumb)」扫描入库，共 \(seasonCount) 季 \(episodes.count) 集。"
+        }
+
+        try? database.upsertMediaItem(updated)
+        try? database.replaceSources(updated.sources, forMediaId: updated.id)
+        reloadLibrary()
+        if !silent {
+            showToast("《\(updated.title)》已展开为 \(seasonCount) 季共 \(episodes.count) 集")
+        }
+        return episodes.count
+    }
+
+    /// Scans watched 115 folders and uses the real 115 folder hierarchy to unify existing library item names,
+    /// merge split TV episodes belonging to the same 115 show folder, expand flat TV sources into episodes, and re-enrich posters/ratings.
+    func unifyLibraryUsing115Folders() async {
+        guard let database else { return }
+        guard !cloud115Cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showingCloud115Sheet = true
+            showToast("请先登录 115 网盘，再按 115 文件夹统一片名")
+            return
+        }
+        guard !isScanning115Folder else { return }
+
+        isScanning115Folder = true
+        cloud115ScanStatusText = "正在读取 115 文件夹结构以统一片名与剧集..."
+        defer {
+            isScanning115Folder = false
+            cloud115ScanStatusText = ""
+            cloud115ScanTask = nil
+        }
+
+        do {
+            // 0. First expand any TV series whose episodes are still trapped as flat 115 sources (e.g. `绝命毒师` 61 源 / `真爱如血` 80 源 / `摩登家庭` 234 源)
+            let unexpandedTVs = ((try? database.fetchAllMedia()) ?? mediaItems).filter { item in
+                guard item.mediaType == .tv else { return false }
+                let cloudCount = item.sources.filter { $0.sourceType == .cloud115 }.count
+                return cloudCount > 1 && item.episodes.count < cloudCount
+            }
+            var expandedShows = 0
+            for tv in unexpandedTVs {
+                try Task.checkCancellation()
+                let count = await expandCloud115SourcesToEpisodes(for: tv, silent: true)
+                if count > 0 { expandedShows += 1 }
+            }
+
+            if watchedCloud115Folders.isEmpty {
+                let cleanup = deduplicateAndCleanLibrary(removeSmallAds: true, silent: true)
+                reloadLibrary()
+                showToast("已按 115 目录展开 \(expandedShows) 部剧集分季选集，合并 \(cleanup.mergedDuplicates) 条重复项")
+                return
+            }
+            var allScanned: [Cloud115ScannedVideo] = []
+            for folder in watchedCloud115Folders {
+                try Task.checkCancellation()
+                let scanned = try await Cloud115Service.shared.scanFolderVideosRecursive(
+                    rootCID: folder.cid,
+                    rootName: folder.name,
+                    cookie: cloud115Cookie,
+                    userAgent: cloud115UserAgent,
+                    onProgress: { [weak self] folders, videos, currentFolder in
+                        Task { @MainActor [weak self] in
+                            self?.cloud115ScanStatusText = "读取 115 目录「\(folder.name)」：已扫 \(folders) 目录 / \(videos) 视频（\(currentFolder)）"
+                        }
+                    }
+                )
+                allScanned.append(contentsOf: scanned)
+            }
+
+            let grouped = Cloud115Service.groupScannedVideos(allScanned)
+            var entryByPickCode: [String: Cloud115GroupedIngestEntry] = [:]
+            for entry in grouped {
+                entryByPickCode[entry.primaryFile.pickCode] = entry
+                for alt in entry.alternateFiles {
+                    entryByPickCode[alt.pickCode] = entry
+                }
+                for ep in entry.episodes {
+                    entryByPickCode[ep.file.pickCode] = entry
+                }
+            }
+
+            let existingAll = (try? database.fetchAllMedia()) ?? mediaItems
+            var unifiedCount = 0
+            var touchedIds = Set<String>()
+
+            for var item in existingAll {
+                let itemPickCodes: [String] = {
+                    var pcs: [String] = []
+                    for s in item.sources where s.sourceType == .cloud115 {
+                        if let pc = Self.extractPickCode(fromURI: s.uri) { pcs.append(pc) }
+                    }
+                    for ep in item.episodes where ep.sourceType == .cloud115 {
+                        if let pc = Self.extractPickCode(fromURI: ep.uri) { pcs.append(pc) }
+                    }
+                    return pcs
+                }()
+
+                guard let matchedEntry = itemPickCodes.compactMap({ entryByPickCode[$0] }).first else {
+                    continue
+                }
+
+                let breadcrumb = matchedEntry.folderPath.joined(separator: " / ")
+                let titleChanged = item.title.caseInsensitiveCompare(matchedEntry.title) != .orderedSame
+                let typeChanged = item.mediaType != matchedEntry.mediaType
+                var changed = false
+
+                if titleChanged {
+                    item.title = matchedEntry.title
+                    if let y = matchedEntry.releaseYear, y >= 1900 {
+                        item.releaseYear = y
+                    }
+                    // Clear stale/wrong metadata when the unified 115 folder title changed
+                    item.imdbId = nil
+                    item.doubanId = nil
+                    item.tmdbId = nil
+                    item.posterURL = nil
+                    item.backdropURL = nil
+                    item.director = ""
+                    item.cast = []
+                    item.ratings = []
+                    item.matchConfidence = 75
+                    changed = true
+                }
+
+                if matchedEntry.mediaType == .tv {
+                    if typeChanged || item.episodes.count < matchedEntry.episodes.count {
+                        item.mediaType = .tv
+                        var episodes = item.episodes
+                        for ge in matchedEntry.episodes {
+                            let epURI = Cloud115Service.canonicalPickCodeURI(ge.file.pickCode)
+                            let epId = "\(item.id)-s\(ge.seasonNumber)e\(ge.episodeNumber)"
+                            let epTitle = URL(fileURLWithPath: ge.file.name).deletingPathExtension().lastPathComponent
+                            let ep = Episode(
+                                id: epId,
+                                mediaId: item.id,
+                                seasonNumber: ge.seasonNumber,
+                                episodeNumber: ge.episodeNumber,
+                                title: epTitle,
+                                sourceType: .cloud115,
+                                uri: epURI,
+                                fileSize: ge.file.sizeBytes
+                            )
+                            episodes.removeAll { $0.id == ep.id || $0.uri == epURI }
+                            episodes.append(ep)
+                        }
+                        item.episodes = EpisodeOrderingService.sortEpisodes(episodes)
+                        if !breadcrumb.isEmpty && (item.overview.isEmpty || item.overview.hasPrefix("来自 115")) {
+                            let seasons = Set(item.episodes.map(\.seasonNumber)).count
+                            item.overview = "来自 115 网盘目录「\(breadcrumb)」扫描入库，共 \(seasons) 季 \(item.episodes.count) 集。"
+                        }
+                        changed = true
+                    }
+                } else if !breadcrumb.isEmpty && (item.overview.isEmpty || item.overview.hasPrefix("来自 115")) {
+                    item.overview = "来自 115 网盘目录「\(breadcrumb)」：\(matchedEntry.primaryFile.name)"
+                }
+
+                if changed {
+                    try? database.upsertMediaItem(item)
+                    unifiedCount += 1
+                    touchedIds.insert(item.id)
+                }
+            }
+
+            let cleanup = deduplicateAndCleanLibrary(removeSmallAds: true, silent: true)
+            reloadLibrary()
+
+            // Re-enrich newly unified items or items missing posters/ratings
+            let enrichTargets = mediaItems.filter {
+                touchedIds.contains($0.id) || ($0.posterURL?.isEmpty ?? true) || $0.ratings.isEmpty
+            }
+            for (i, item) in enrichTargets.enumerated() {
+                guard !Task.isCancelled else { break }
+                cloud115ScanStatusText = "按 115 目录名重新匹配豆瓣/IMDb (\(i + 1)/\(enrichTargets.count))：\(item.title)"
+                _ = await enrichMetadataMultiEngine(for: item, silent: true)
+            }
+
+            let postCleanup = deduplicateAndCleanLibrary(removeSmallAds: false, silent: true)
+            reloadLibrary()
+            let totalMerged = cleanup.mergedDuplicates + postCleanup.mergedDuplicates
+            let expandPart = expandedShows > 0 ? "展开 \(expandedShows) 部剧集分季，" : ""
+            showToast("已按 115 文件夹统一：\(expandPart)修正 \(unifiedCount) 条，清理 \(cleanup.removedAds) 个广告，合并 \(totalMerged) 条重复项")
+        } catch is CancellationError {
+            // Cancelled cleanly
+        } catch {
+            showToast("按 115 目录统一片名失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Fetches the real 115 folder breadcrumb & clean folder-name suggestions for a media item (for the Rename/Rematch sheet).
+    func fetch115FolderSuggestions(
+        for media: MediaItem
+    ) async -> (breadcrumb: [String], suggestedTitles: [(raw: String, clean: String, year: Int?)], fileName: String?) {
+        let pickCode: String? = {
+            for s in media.sources where s.sourceType == .cloud115 {
+                if let pc = Self.extractPickCode(fromURI: s.uri) { return pc }
+            }
+            for ep in media.episodes where ep.sourceType == .cloud115 {
+                if let pc = Self.extractPickCode(fromURI: ep.uri) { return pc }
+            }
+            return nil
+        }()
+
+        // 1. Live lookup from 115 `files/get_info` when cookie & pickCode are available
+        if let pickCode, !cloud115Cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let info = await Cloud115Service.shared.fetchFileFolderInfo(
+                pickCode: pickCode,
+                cookie: cloud115Cookie,
+                userAgent: cloud115UserAgent
+           ), !info.folderPath.isEmpty {
+            let candidates = EpisodeOrderingService.candidateFolderTitles(from: info.folderPath)
+            return (info.folderPath, candidates, info.fileName.isEmpty ? nil : info.fileName)
+        }
+
+        // 2. Fallback to cached 115 breadcrumb inside `overview` (e.g. `来自 115 网盘目录「美剧 / 权力的游戏」...`)
+        if let start = media.overview.range(of: "目录「"),
+           let end = media.overview[start.upperBound...].range(of: "」") {
+            let rawPath = String(media.overview[start.upperBound..<end.lowerBound])
+            let parts = rawPath.split(separator: "/").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            if !parts.isEmpty {
+                return (parts, EpisodeOrderingService.candidateFolderTitles(from: parts), nil)
+            }
+        }
+        return ([], [], nil)
+    }
+
+    private static func extractPickCode(fromURI uri: String) -> String? {
+        if case .pickCode(let pc) = Cloud115Service.parse115Link(uri) {
+            return pc
+        }
+        return nil
+    }
+
     private func recordWatchedCloud115Folder(cid: String, name: String) {
         let now = ISO8601DateFormatter().string(from: Date())
         let entry = WatchedCloud115Folder(cid: cid, name: name.isEmpty ? "目录 \(cid)" : name, lastScannedAt: now)
@@ -552,10 +1006,15 @@ extension AppState {
                 let primaryFile = entry.primaryFile
                 let parsed = MediaFilenameParser.parse(primaryFile.name)
 
+                let folderBreadcrumb = entry.folderPath.isEmpty ? folderName : entry.folderPath.joined(separator: " / ")
+
                 if entry.mediaType == .tv {
-                    // Merge into an existing TV series of the same title if present
-                    let existingTV = mediaItems.first {
-                        $0.mediaType == .tv && $0.title.caseInsensitiveCompare(entry.title) == .orderedSame
+                    // Merge into an existing TV series of the same title OR sharing any episode pickCode
+                    let entryPickURIs = Set(entry.episodes.map { Cloud115Service.canonicalPickCodeURI($0.file.pickCode) })
+                    let existingTV = mediaItems.first { item in
+                        guard item.mediaType == .tv else { return false }
+                        if item.title.caseInsensitiveCompare(entry.title) == .orderedSame { return true }
+                        return item.episodes.contains { entryPickURIs.contains($0.uri) }
                     }
                     let mediaId = existingTV?.id ?? "115-tv-\(abs(entry.title.lowercased().hashValue))"
                     var episodes = existingTV?.episodes ?? []
@@ -613,7 +1072,7 @@ extension AppState {
                             originalTitle: entry.title,
                             releaseYear: entry.releaseYear ?? Calendar.current.component(.year, from: Date()),
                             runtimeMinutes: 50,
-                            overview: "来自 115 网盘目录「\(folderName)」扫描入库，共 \(seasonTotal) 季 \(episodes.count) 集。",
+                            overview: "来自 115 网盘目录「\(folderBreadcrumb)」扫描入库，共 \(seasonTotal) 季 \(episodes.count) 集。",
                             accentHex: palette[idx % palette.count],
                             matchConfidence: 76,
                             sources: [seriesSource],
@@ -628,28 +1087,62 @@ extension AppState {
                         itemsToEnrich.append(tvItem)
                     }
                 } else {
-                    let uri = Cloud115Service.canonicalPickCodeURI(primaryFile.pickCode)
-                    if (try? database.findMediaBySourceURI(uri)) != nil {
+                    let allFiles = [primaryFile] + entry.alternateFiles
+                    let existingMovie: MediaItem? = {
+                        for f in allFiles {
+                            let u = Cloud115Service.canonicalPickCodeURI(f.pickCode)
+                            if let found = try? database.findMediaBySourceURI(u) {
+                                return found
+                            }
+                        }
+                        return mediaItems.first { item in
+                            guard item.mediaType == .movie else { return false }
+                            let sameTitle = item.title.caseInsensitiveCompare(entry.title) == .orderedSame
+                                || item.originalTitle.caseInsensitiveCompare(entry.title) == .orderedSame
+                            if !sameTitle { return false }
+                            if let y = entry.releaseYear, abs(y - item.releaseYear) > 1 { return false }
+                            return true
+                        }
+                    }()
+
+                    func makeCloudSource(for f: Cloud115FileItem, mediaId: String) -> MediaSource {
+                        let fp = MediaFilenameParser.parse(f.name)
+                        let sTag = f.sizeBytes > 0 ? " · \(f.formattedSize)" : ""
+                        return MediaSource(
+                            id: "115-\(f.pickCode)",
+                            mediaId: mediaId,
+                            sourceType: .cloud115,
+                            displayName: "115 云端秒播 · \(fp.resolution)\(sTag)",
+                            uri: Cloud115Service.canonicalPickCodeURI(f.pickCode),
+                            fileSize: f.sizeBytes,
+                            resolution: fp.resolution,
+                            dynamicRange: fp.dynamicRange,
+                            videoCodec: fp.videoCodec,
+                            audioCodec: fp.audioCodec,
+                            hasZhSub: fp.hasZhSub,
+                            peersCount: 999,
+                            isAvailable: true
+                        )
+                    }
+
+                    if var existing = existingMovie {
+                        var addedAny = false
+                        for f in allFiles {
+                            let u = Cloud115Service.canonicalPickCodeURI(f.pickCode)
+                            if !existing.sources.contains(where: { $0.uri == u }) {
+                                existing.sources.append(makeCloudSource(for: f, mediaId: existing.id))
+                                addedAny = true
+                            }
+                        }
+                        if addedAny {
+                            try database.upsertMediaItem(existing)
+                        }
                         continue
                     }
+
                     let mediaId = "115-pc-\(primaryFile.pickCode)"
                     let idx = mediaItems.count + tvCount + movieCount + 1
-                    let sizeTag = primaryFile.sizeBytes > 0 ? " · \(primaryFile.formattedSize)" : ""
-                    let src = MediaSource(
-                        id: "115-\(primaryFile.pickCode)",
-                        mediaId: mediaId,
-                        sourceType: .cloud115,
-                        displayName: "115 云端秒播 · \(parsed.resolution)\(sizeTag)",
-                        uri: uri,
-                        fileSize: primaryFile.sizeBytes,
-                        resolution: parsed.resolution,
-                        dynamicRange: parsed.dynamicRange,
-                        videoCodec: parsed.videoCodec,
-                        audioCodec: parsed.audioCodec,
-                        hasZhSub: parsed.hasZhSub,
-                        peersCount: 999,
-                        isAvailable: true
-                    )
+                    let sources = allFiles.map { makeCloudSource(for: $0, mediaId: mediaId) }
                     let movieItem = MediaItem(
                         id: mediaId,
                         frameCode: String(format: "%02dA", idx),
@@ -657,10 +1150,10 @@ extension AppState {
                         title: entry.title,
                         originalTitle: URL(fileURLWithPath: primaryFile.name).deletingPathExtension().lastPathComponent,
                         releaseYear: entry.releaseYear ?? Calendar.current.component(.year, from: Date()),
-                        overview: "来自 115 网盘目录「\(folderName)」：\(primaryFile.name)",
+                        overview: "来自 115 网盘目录「\(folderBreadcrumb)」：\(primaryFile.name)",
                         accentHex: palette[idx % palette.count],
                         matchConfidence: 75,
-                        sources: [src],
+                        sources: sources,
                         activity: UserActivity(mediaId: mediaId, isFavorite: false, watchStatus: .wanted)
                     )
                     try database.upsertMediaItem(movieItem)
@@ -680,6 +1173,9 @@ extension AppState {
                 cloud115ScanStatusText = "正在刮削封面与豆瓣/IMDb 评分 (\(i + 1)/\(itemsToEnrich.count))：\(item.title)"
                 _ = await enrichMetadataMultiEngine(for: item, silent: true)
             }
+
+            // Merge any newly enriched items that resolved to the exact same IMDb/Douban ID or title
+            _ = deduplicateAndCleanLibrary(removeSmallAds: false, silent: true)
 
             reloadLibrary()
             recordWatchedCloud115Folder(cid: cid, name: folderName)

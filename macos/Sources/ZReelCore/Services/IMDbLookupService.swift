@@ -225,21 +225,21 @@ public enum IMDbLookupService {
     }
 
     /// Convenience one-shot lookup from a parsed magnet/video filename directly to enriched IMDb metadata.
-    public static func resolveFromParsedFilename(_ parsed: ParsedMediaFilename) async throws -> IMDbEnrichedMetadata? {
+    /// Rejects low-confidence noise matches (e.g. matching `"01"` or `"H265"` to unrelated titles).
+    public static func resolveFromParsedFilename(
+        _ parsed: ParsedMediaFilename,
+        minConfidence: Int = 55
+    ) async throws -> IMDbEnrichedMetadata? {
         let preferredType: MediaType = (parsed.season != nil || parsed.episode != nil) ? .tv : .movie
         var candidates = try await searchTitles(
             query: parsed.cleanTitle,
             targetYear: parsed.releaseYear,
             preferredType: preferredType
         )
-        // If Chinese+English hybrid title returned nothing, retry with ASCII English portion only
+        // If Chinese+English hybrid title returned nothing, retry with meaningful ASCII English portion only
         if candidates.isEmpty {
-            let asciiOnly = parsed.cleanTitle
-                .unicodeScalars
-                .filter { $0.isASCII }
-                .map(Character.init)
-            let fallbackQuery = String(asciiOnly).trimmingCharacters(in: .whitespacesAndNewlines)
-            if fallbackQuery.count >= 2 && fallbackQuery != parsed.cleanTitle {
+            let fallbackQuery = extractMeaningfulEnglishQuery(from: parsed.cleanTitle)
+            if !fallbackQuery.isEmpty && fallbackQuery != parsed.cleanTitle {
                 candidates = try await searchTitles(
                     query: fallbackQuery,
                     targetYear: parsed.releaseYear,
@@ -247,8 +247,38 @@ public enum IMDbLookupService {
                 )
             }
         }
-        guard let best = candidates.first else { return nil }
+        guard let best = candidates.first, best.confidenceScore >= minConfidence else { return nil }
         return await fetchDetails(for: best)
+    }
+
+    /// Extracts meaningful English title words from a hybrid string while rejecting pure numbers,
+    /// site domains (`dygod`, `org`, `www`), and codec/resolution tokens (`h265`, `hd1280`, `bd`).
+    public static func extractMeaningfulEnglishQuery(from raw: String) -> String {
+        let noiseTokens: Set<String> = [
+            "www", "com", "net", "org", "cn", "me", "cc", "co", "tv", "dygod", "ygdy8", "dy2018",
+            "dytt89", "dygang", "dygangs", "dyg7", "66ys", "66e", "bd", "hd", "bdrip", "bdremux",
+            "bluray", "web", "dl", "webrip", "dvdrip", "remux", "h265", "h264", "x265", "x264",
+            "hevc", "avc", "aac", "ac3", "dts", "flac", "ddp", "atmos", "hdr", "hdr10", "dv",
+            "10bit", "8bit", "chs", "cht", "chi", "eng", "english", "mandarin", "season", "episode",
+            "raws", "dbd", "subhd", "frds", "parktv", "ffans", "adans"
+        ]
+        let ascii = String(raw.unicodeScalars.map { ($0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == " " || $0 == "'")) ? Character($0) : " " })
+        let words = ascii
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { w in
+                let lower = w.lowercased()
+                if noiseTokens.contains(lower) { return false }
+                if lower.allSatisfy(\.isNumber) { return false }
+                if lower.hasPrefix("hd") && lower.dropFirst(2).allSatisfy(\.isNumber) { return false }
+                if lower.hasPrefix("bd") && lower.dropFirst(2).allSatisfy(\.isNumber) { return false }
+                if lower.hasSuffix("p") && lower.dropLast().allSatisfy(\.isNumber) { return false }
+                if lower.range(of: #"^(s\d{1,2}e\d{1,3}|se\d{1,2}|ep?\d{1,3})$"#, options: .regularExpression) != nil { return false }
+                return true
+            }
+        let joined = words.joined(separator: " ")
+        let letterCount = joined.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
+        return letterCount >= 3 ? joined : ""
     }
 
     /// Extracts Schema.org JSON-LD (`<script type="application/ld+json">`) embedded in IMDb title HTML.

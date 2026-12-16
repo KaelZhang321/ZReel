@@ -301,8 +301,14 @@ struct LibrarySpaceView: View {
                             Task { await state.refreshAllWatchedCloud115Folders() }
                         }
                     }
+                    Button("按 115 文件夹名统一片名与合集") {
+                        Task { await state.unifyLibraryUsing115Folders() }
+                    }
                     Button("一键补全缺失封面与评分（豆瓣+IMDb）") {
                         Task { await state.backfillMissingMetadataForLibrary() }
+                    }
+                    Button("一键整理片库（清广告 / 修剧名 / 合重片）") {
+                        _ = state.deduplicateAndCleanLibrary(removeSmallAds: true, silent: false)
                     }
                     Divider()
                     Button("导入豆瓣 / IMDb CSV 片单...") { state.pickAndImportRatingsCSV() }
@@ -562,6 +568,16 @@ struct LibrarySpaceView: View {
                     }
                 }
 
+                let unexpanded115Count: Int = {
+                    guard media.mediaType == .tv else { return 0 }
+                    let c115 = media.sources.filter { $0.sourceType == .cloud115 }.count
+                    return (c115 > 1 && media.episodes.count < c115) ? c115 : 0
+                }()
+
+                if unexpanded115Count > 0 {
+                    unexpanded115EpisodesBanner(media, sourceCount: unexpanded115Count)
+                }
+
                 if !media.episodes.isEmpty {
                     tvSeasonsAndEpisodesSection(media)
                 }
@@ -787,8 +803,33 @@ struct LibrarySpaceView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
 
+                Button {
+                    state.rematchTargetMedia = media
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pencil.and.sparkles")
+                        Text("改名 / 匹配")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ZReelTheme.tungsten)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(ZReelTheme.tungsten.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(ZReelTheme.tungsten.opacity(0.4), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("修改影片名称并立即按新片名重新匹配豆瓣/IMDb 封面与评分")
+
                 Menu {
-                    Button("IMDb 免 Key 自动补全信息与海报") {
+                    Button("修改片名并重新匹配（豆瓣 + IMDb）...") {
+                        state.rematchTargetMedia = media
+                    }
+                    if media.mediaType == .tv && media.sources.contains(where: { $0.sourceType == .cloud115 }) {
+                        Button("按 115 目录展开/刷新分季选集") {
+                            Task { await state.expandCloud115SourcesToEpisodes(for: media) }
+                        }
+                    }
+                    Button("IMDb + 豆瓣自动补全信息与海报") {
                         Task { await state.enrichWithIMDb(for: media) }
                     }
                     Button("TMDB 刮削中文元数据与高清海报") {
@@ -803,9 +844,6 @@ struct LibrarySpaceView: View {
                     Divider()
                     Button("导出 Kodi / Jellyfin .nfo 文件...") {
                         state.exportNFO(for: media)
-                    }
-                    Button("手动纠偏 / 绑定 IMDb 与豆瓣...") {
-                        state.rematchTargetMedia = media
                     }
                     Divider()
                     Button("从内容库移除该影片", role: .destructive) {
@@ -832,6 +870,52 @@ struct LibrarySpaceView: View {
             }
             .padding(.top, 4)
         }
+    }
+
+    // MARK: - Unexpanded 115 Flat-Source TV Helper Banner
+
+    private func unexpanded115EpisodesBanner(_ media: MediaItem, sourceCount: Int) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "square.stack.3d.up.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(.cyan)
+                .frame(width: 34, height: 34)
+                .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("检测到 \(sourceCount) 个 115 分集片源尚未展开为分季选集")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(ZReelTheme.textPrimary)
+                Text("点击右侧按钮，自动按 115 目录与文件名（SE01.01 / S01E01 / 第01集）解析出完整分季选集并精简片源列表")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ZReelTheme.textSecondary)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                Task { await state.expandCloud115SourcesToEpisodes(for: media) }
+            } label: {
+                HStack(spacing: 5) {
+                    if state.isScanning115Folder {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    Text(state.isScanning115Folder ? "正在展开..." : "一键展开分季选集")
+                }
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(ZReelTheme.void)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.cyan, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .disabled(state.isScanning115Folder)
+        }
+        .padding(12)
+        .background(Color.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.cyan.opacity(0.35), lineWidth: 1))
     }
 
     // MARK: - Multi-Season TV Series Browser (Series -> Season Tabs -> Episodes Grid)
@@ -1261,6 +1345,9 @@ struct LibrarySpaceView: View {
                             hoveredGridId = inside ? item.id : nil
                         }
                     }
+                    .contextMenu {
+                        mediaQuickContextMenu(for: item)
+                    }
                 }
             }
             .padding(.horizontal, hPad)
@@ -1306,6 +1393,9 @@ struct LibrarySpaceView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(ZReelTheme.hairline, lineWidth: 1))
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu {
+                                    mediaQuickContextMenu(for: item)
+                                }
                             }
                         }
                     }
@@ -1493,6 +1583,9 @@ struct LibrarySpaceView: View {
                                             hoveredFilmstripId = inside ? item.id : nil
                                         }
                                     }
+                                    .contextMenu {
+                                        mediaQuickContextMenu(for: item)
+                                    }
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -1528,6 +1621,24 @@ struct LibrarySpaceView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func mediaQuickContextMenu(for item: MediaItem) -> some View {
+        Button("修改片名并重新匹配...") {
+            state.selectedMediaId = item.id
+            state.rematchTargetMedia = item
+        }
+        Button("立即放映") {
+            state.play(media: item)
+        }
+        Button("自动补全封面与评分（豆瓣+IMDb）") {
+            Task { await state.enrichWithIMDb(for: item) }
+        }
+        Divider()
+        Button("从内容库移除", role: .destructive) {
+            state.deleteMediaItem(item)
+        }
     }
 
     private func badge(_ text: String, color: Color, mono: Bool = false) -> some View {

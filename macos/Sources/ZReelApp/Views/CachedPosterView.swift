@@ -90,8 +90,8 @@ struct CachedPosterView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: remoteURLString) {
+            loadedImage = nil
             guard let urlStr = remoteURLString, !urlStr.isEmpty else {
-                loadedImage = nil
                 return
             }
             loadedImage = await PosterDiskCache.shared.image(for: urlStr)
@@ -149,8 +149,8 @@ struct CachedBackdropBannerView: View {
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 0.45), value: loadedImage)
         .task(id: imageURL) {
+            loadedImage = nil
             guard let urlStr = imageURL else {
-                loadedImage = nil
                 return
             }
             loadedImage = await PosterDiskCache.shared.image(for: urlStr)

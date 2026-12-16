@@ -295,21 +295,55 @@ extension AppState {
     /// Zero-API-key multi-engine metadata enrichment (Douban CN -> English sub_title + IMDb HD poster/rating + Offline IMDb + optional TMDB).
     /// Handles Chinese titles (e.g. `权力的游戏`, `奥本海默`), English titles, and hybrid CN+EN filenames reliably.
     @discardableResult
-    func enrichMetadataMultiEngine(for item: MediaItem, silent: Bool = false) async -> MediaItem {
+    func enrichMetadataMultiEngine(
+        for item: MediaItem,
+        silent: Bool = false,
+        forceResetExistingMatch: Bool = false
+    ) async -> MediaItem {
         guard let database else { return item }
         var updated = item
-        let hasCJK = Self.containsCJK(item.title)
-        let targetYear: Int? = (item.releaseYear >= 1900 && item.releaseYear <= Calendar.current.component(.year, from: Date()) + 1) ? item.releaseYear : nil
+        if forceResetExistingMatch {
+            updated.imdbId = nil
+            updated.doubanId = nil
+            updated.tmdbId = nil
+            updated.posterURL = nil
+            updated.backdropURL = nil
+            updated.director = ""
+            updated.cast = []
+            updated.ratings = []
+            if !updated.overview.hasPrefix("来自 115") && !updated.overview.hasPrefix("本地目录") {
+                updated.overview = ""
+            }
+            updated.matchConfidence = 60
+        }
+
+        let hasCJK = Self.containsCJK(updated.title)
+        let currentYear = Calendar.current.component(.year, from: Date())
+        let targetYear: Int? = (updated.releaseYear >= 1900 && updated.releaseYear < currentYear) ? updated.releaseYear : nil
         var matchedAny = false
 
         // 1. Douban zero-key lookup (always run for CJK titles or when missing Douban rating/ID)
         var englishHint: String? = nil
         if hasCJK || updated.doubanId == nil || updated.doubanRating == nil {
-            if let douban = await DoubanSyncService.shared.lookupPublicEnrichment(
-                query: updated.title,
-                targetYear: targetYear,
-                preferredType: updated.mediaType
-            ) {
+            var doubanQueries: [String] = [updated.title]
+            if hasCJK {
+                let cjkOnly = Self.extractCJKTitlePrefix(from: updated.title)
+                if !cjkOnly.isEmpty && cjkOnly != updated.title {
+                    doubanQueries.append(cjkOnly)
+                }
+            }
+            var douban: DoubanEnrichedMetadata? = nil
+            for q in doubanQueries {
+                if let found = await DoubanSyncService.shared.lookupPublicEnrichment(
+                    query: q,
+                    targetYear: targetYear,
+                    preferredType: updated.mediaType
+                ) {
+                    douban = found
+                    break
+                }
+            }
+            if let douban {
                 matchedAny = true
                 updated.doubanId = douban.doubanId
                 if !douban.title.isEmpty && (hasCJK || updated.title.isEmpty) {
@@ -317,7 +351,7 @@ extension AppState {
                 }
                 if !douban.subTitle.isEmpty {
                     englishHint = douban.subTitle
-                    if updated.originalTitle.isEmpty || updated.originalTitle == item.title || updated.originalTitle.contains(".") {
+                    if updated.originalTitle.isEmpty || updated.originalTitle == item.title || updated.originalTitle.contains(".") || forceResetExistingMatch {
                         updated.originalTitle = douban.subTitle
                     }
                 }
@@ -348,11 +382,11 @@ extension AppState {
                         voteCount: douban.voteCount
                     ))
                 }
-                updated.matchConfidence = max(updated.matchConfidence, 88)
+                updated.matchConfidence = max(updated.matchConfidence, 90)
             }
         }
 
-        // 2. IMDb zero-key enrichment (by exact IMDb ID from Douban, or English sub_title, or clean title)
+        // 2. IMDb zero-key enrichment (by exact IMDb ID from Douban, or English sub_title, or clean English title)
         var imdbMeta: IMDbEnrichedMetadata? = nil
         if let knownImdbId = updated.imdbId, knownImdbId.hasPrefix("tt") {
             imdbMeta = await IMDbLookupService.fetchDetailsById(
@@ -364,9 +398,11 @@ extension AppState {
         if imdbMeta == nil {
             var queries: [String] = []
             if let en = englishHint, !en.isEmpty { queries.append(en) }
+            let asciiFromTitle = Self.extractASCIIWords(from: updated.title)
+            if asciiFromTitle.count >= 3 && !queries.contains(asciiFromTitle) { queries.append(asciiFromTitle) }
             let asciiFromOriginal = Self.extractASCIIWords(from: updated.originalTitle)
-            if asciiFromOriginal.count >= 3 { queries.append(asciiFromOriginal) }
-            if !queries.contains(updated.title) { queries.append(updated.title) }
+            if asciiFromOriginal.count >= 3 && !queries.contains(asciiFromOriginal) { queries.append(asciiFromOriginal) }
+            if !hasCJK && !queries.contains(updated.title) { queries.append(updated.title) }
 
             for q in queries {
                 let parsed = ParsedMediaFilename(
@@ -374,7 +410,7 @@ extension AppState {
                     releaseYear: targetYear,
                     season: updated.mediaType == .tv ? 1 : nil
                 )
-                if let resolved = try? await IMDbLookupService.resolveFromParsedFilename(parsed) {
+                if let resolved = try? await IMDbLookupService.resolveFromParsedFilename(parsed, minConfidence: 58) {
                     imdbMeta = resolved
                     break
                 }
@@ -492,17 +528,225 @@ extension AppState {
         showToast("批量补全完成：成功更新 \(enrichedCount)/\(targets.count) 部影片的封面与评分")
     }
 
+    /// Removes tiny ad/promo/bonus/trailer clips (< 150MB or ad/特典 keywords),
+    /// repairs dirty/split episode titles (e.g. `不死法医 第一季第01集`, `帝王计划...第一季01集`, `阳光电影dygod.org.初吻`),
+    /// and merges duplicate items sharing the same IMDb ID, Douban ID, or normalized clean title into a single 1:N MediaItem.
+    @discardableResult
+    func deduplicateAndCleanLibrary(removeSmallAds: Bool = true, silent: Bool = false) -> (removedAds: Int, mergedDuplicates: Int) {
+        guard let database else { return (0, 0) }
+        var removedAds = 0
+        var mergedDuplicates = 0
+        var repairedTitles = 0
+
+        let currentItems = (try? database.fetchAllMedia()) ?? mediaItems
+
+        // 1. Remove standalone tiny ad/promo/bonus clips & clean dirty titles / split TV episodes
+        var kept: [MediaItem] = []
+        for rawItem in currentItems {
+            var item = rawItem
+            if removeSmallAds && item.mediaType == .movie && item.episodes.isEmpty && !item.sources.isEmpty {
+                let allLookLikeAdsOrTiny = item.sources.allSatisfy { src in
+                    guard src.sourceType == .cloud115 || src.sourceType == .localFile else { return false }
+                    let candidates = [item.title, item.originalTitle, src.displayName, item.overview]
+                    if candidates.contains(where: { Cloud115Service.isJunkOrAdVideo(fileName: $0, sizeBytes: 0, isEpisode: false) }) {
+                        return true
+                    }
+                    return Cloud115Service.isJunkOrAdVideo(
+                        fileName: item.originalTitle.isEmpty ? src.displayName : item.originalTitle,
+                        sizeBytes: src.fileSize,
+                        isEpisode: false
+                    )
+                }
+                if allLookLikeAdsOrTiny {
+                    try? database.deleteMediaItem(id: item.id)
+                    removedAds += 1
+                    continue
+                }
+            }
+
+            // Repair dirty titles & promote misclassified single-episode movies (e.g. `帝王计划...第一季01集` or `不死法医 第一季第01集`)
+            let sampleFilename: String = {
+                if let firstEp = item.episodes.first, !firstEp.title.isEmpty { return firstEp.title }
+                if item.overview.hasPrefix("来自 115 网盘目录") || item.overview.hasPrefix("本地目录扫描入库：") {
+                    if let colon = item.overview.lastIndex(of: "：") {
+                        return String(item.overview[item.overview.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                return item.originalTitle.isEmpty ? item.title : item.originalTitle
+            }()
+
+            let parsedFromTitle = MediaFilenameParser.parse(item.title)
+            let seFromSample = EpisodeOrderingService.extractSeasonAndEpisode(from: sampleFilename)
+                ?? EpisodeOrderingService.extractSeasonAndEpisode(from: item.title)
+
+            // Promote misclassified single-source movie that is actually a TV episode (e.g. `帝王计划：怪兽遗产第一季01集`)
+            if item.mediaType == .movie && item.episodes.isEmpty && item.sources.count == 1,
+               let se = seFromSample,
+               let primarySrc = item.sources.first {
+                item.mediaType = .tv
+                item.episodes = [
+                    Episode(
+                        id: "\(item.id)-s\(se.season)e\(se.episode)",
+                        mediaId: item.id,
+                        seasonNumber: se.season,
+                        episodeNumber: se.episode,
+                        title: URL(fileURLWithPath: sampleFilename).deletingPathExtension().lastPathComponent,
+                        sourceType: primarySrc.sourceType,
+                        uri: primarySrc.uri,
+                        fileSize: primarySrc.fileSize
+                    )
+                ]
+                repairedTitles += 1
+            }
+
+            // If item.title still contains dirty episode/site/tech suffixes, clean it and clear corrupted auto-matched IDs
+            let cleanedTitle = parsedFromTitle.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanedTitle.isEmpty && cleanedTitle != item.title && cleanedTitle.count < item.title.count {
+                let hadDirtyTag = item.title.contains("第") && (item.title.contains("季") || item.title.contains("集"))
+                    || item.title.contains("阳光电影")
+                    || item.title.contains("电影天堂")
+                    || item.title.contains("梦幻天堂")
+                    || item.title.contains("S0")
+                    || item.title.contains("E0")
+                    || item.title.contains("H265")
+                    || item.title.contains("HD1280")
+                    || item.title.contains("BD")
+                    || item.title.contains("全") && item.title.contains("季")
+                    || item.title.contains("[")
+                if hadDirtyTag {
+                    item.title = cleanedTitle
+                    if let y = parsedFromTitle.releaseYear, y >= 1920 {
+                        item.releaseYear = y
+                    }
+                    // Clear likely-corrupted auto-match when dirty title was the reason IMDb matched garbage (e.g. "01" -> "12:01")
+                    if item.matchConfidence < 100 {
+                        item.imdbId = nil
+                        item.doubanId = nil
+                        item.posterURL = nil
+                        item.backdropURL = nil
+                        item.ratings = []
+                        item.matchConfidence = 60
+                    }
+                    try? database.upsertMediaItem(item)
+                    repairedTitles += 1
+                }
+            }
+
+            kept.append(item)
+        }
+
+        // 2. Group & merge duplicates by IMDb ID -> Douban ID -> (mediaType + normalized title)
+        var groups: [[MediaItem]] = []
+        for item in kept {
+            let normTitle = item.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if let gIdx = groups.firstIndex(where: { group in
+                group.contains { other in
+                    if let i1 = item.imdbId, !i1.isEmpty, i1 == other.imdbId { return true }
+                    if let d1 = item.doubanId, !d1.isEmpty, d1 == other.doubanId { return true }
+                    if item.mediaType == other.mediaType,
+                       !normTitle.isEmpty,
+                       other.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) == normTitle {
+                        if item.mediaType == .tv { return true }
+                        return abs(item.releaseYear - other.releaseYear) <= 1
+                    }
+                    return false
+                }
+            }) {
+                groups[gIdx].append(item)
+            } else {
+                groups.append([item])
+            }
+        }
+
+        for group in groups where group.count > 1 {
+            // Choose richest item as canonical keeper
+            let ranked = group.sorted { a, b in
+                let scoreA = (a.posterURL?.isEmpty == false ? 4 : 0) + a.ratings.count * 3 + a.episodes.count * 2 + a.sources.count
+                let scoreB = (b.posterURL?.isEmpty == false ? 4 : 0) + b.ratings.count * 3 + b.episodes.count * 2 + b.sources.count
+                if scoreA != scoreB { return scoreA > scoreB }
+                return (a.sources.map(\.fileSize).max() ?? 0) > (b.sources.map(\.fileSize).max() ?? 0)
+            }
+            var keeper = ranked[0]
+            for dup in ranked.dropFirst() {
+                if keeper.posterURL?.isEmpty ?? true, let p = dup.posterURL { keeper.posterURL = p }
+                if keeper.backdropURL?.isEmpty ?? true, let b = dup.backdropURL { keeper.backdropURL = b }
+                if keeper.imdbId == nil { keeper.imdbId = dup.imdbId }
+                if keeper.doubanId == nil { keeper.doubanId = dup.doubanId }
+                if keeper.director.isEmpty { keeper.director = dup.director }
+                if keeper.cast.isEmpty { keeper.cast = dup.cast }
+                if keeper.overview.isEmpty || keeper.overview.hasPrefix("来自 115") {
+                    if !dup.overview.isEmpty && !dup.overview.hasPrefix("来自 115") {
+                        keeper.overview = dup.overview
+                    }
+                }
+                for r in dup.ratings where !keeper.ratings.contains(where: { $0.source == r.source }) {
+                    keeper.ratings.append(ExternalRating(mediaId: keeper.id, source: r.source, score: r.score, voteCount: r.voteCount))
+                }
+                for s in dup.sources where !keeper.sources.contains(where: { $0.uri == s.uri }) {
+                    var reparented = s
+                    reparented.mediaId = keeper.id
+                    keeper.sources.append(reparented)
+                }
+                for ep in dup.episodes where !keeper.episodes.contains(where: { $0.uri == ep.uri || ($0.seasonNumber == ep.seasonNumber && $0.episodeNumber == ep.episodeNumber) }) {
+                    keeper.episodes.append(Episode(
+                        id: "\(keeper.id)-s\(ep.seasonNumber)e\(ep.episodeNumber)",
+                        mediaId: keeper.id,
+                        seasonNumber: ep.seasonNumber,
+                        episodeNumber: ep.episodeNumber,
+                        title: ep.title,
+                        sourceType: ep.sourceType,
+                        uri: ep.uri,
+                        infoHash: ep.infoHash,
+                        fileIndex: ep.fileIndex,
+                        fileSize: ep.fileSize
+                    ))
+                }
+                keeper.episodes = EpisodeOrderingService.sortEpisodes(keeper.episodes)
+                try? database.deleteMediaItem(id: dup.id)
+                mergedDuplicates += 1
+            }
+            try? database.upsertMediaItem(keeper)
+        }
+
+        if removedAds > 0 || mergedDuplicates > 0 || repairedTitles > 0 {
+            reloadLibrary()
+        }
+        if !silent {
+            if removedAds == 0 && mergedDuplicates == 0 && repairedTitles == 0 {
+                showToast("片库非常干净，未发现广告小视频、脏片名或重复影片")
+            } else {
+                var msgs: [String] = []
+                if removedAds > 0 { msgs.append("清理 \(removedAds) 个广告/特典") }
+                if repairedTitles > 0 { msgs.append("修复 \(repairedTitles) 条脏片名/剧集") }
+                if mergedDuplicates > 0 { msgs.append("合并 \(mergedDuplicates) 条重复影片") }
+                showToast("片库整理完成：" + msgs.joined(separator: "，"))
+            }
+        }
+        return (removedAds, mergedDuplicates)
+    }
+
     private static func containsCJK(_ text: String) -> Bool {
         text.unicodeScalars.contains { s in
             (0x4E00...0x9FFF).contains(s.value) || (0x3400...0x4DBF).contains(s.value)
         }
     }
 
+    private static func extractCJKTitlePrefix(from text: String) -> String {
+        // For hybrid titles like "绝命毒师 Breaking Bad" or "邪恶力量 Supernatural", extract leading Chinese title for Douban
+        if let regex = try? NSRegularExpression(pattern: #"^([\p{Han}0-9：:·！!？?、\s]+)"#),
+           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let r = Range(match.range(at: 1), in: text) {
+            let prefix = String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if prefix.count >= 2 && containsCJK(prefix) {
+                return prefix
+            }
+        }
+        return text
+    }
+
     private static func extractASCIIWords(from text: String) -> String {
         let parsed = MediaFilenameParser.parse(text).cleanTitle
-        let ascii = String(parsed.unicodeScalars.map { ($0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == " ")) ? Character($0) : " " })
-        return ascii.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return IMDbLookupService.extractMeaningfulEnglishQuery(from: parsed)
     }
 
     func deleteMediaItem(_ item: MediaItem) {
@@ -890,6 +1134,137 @@ extension AppState {
             } catch {
                 showToast("CSV 导入失败：\(error.localizedDescription)")
             }
+        }
+    }
+
+    /// Applies a chosen Douban candidate, fetches full Douban subject details, and cross-enriches IMDb HD poster/rating.
+    func applyDoubanCandidateRematch(for item: MediaItem, candidate: DoubanEnrichedMetadata) async {
+        guard let database else { return }
+        isScrapingTMDB = true
+        defer { isScrapingTMDB = false }
+
+        let detailed = await DoubanSyncService.shared.fetchSubjectDetails(for: candidate)
+        var updated = item
+        updated.doubanId = detailed.doubanId
+        updated.mediaType = item.episodes.isEmpty ? detailed.mediaType : .tv
+        if !detailed.title.isEmpty { updated.title = detailed.title }
+        if !detailed.subTitle.isEmpty { updated.originalTitle = detailed.subTitle }
+        if let y = detailed.releaseYear, y >= 1900 { updated.releaseYear = y }
+        if let poster = detailed.posterURL, !poster.isEmpty { updated.posterURL = poster }
+        updated.backdropURL = nil
+        if let dbImdb = detailed.imdbId { updated.imdbId = dbImdb } else { updated.imdbId = nil }
+        if !detailed.director.isEmpty { updated.director = detailed.director }
+        if !detailed.cast.isEmpty { updated.cast = detailed.cast }
+        if !detailed.overview.isEmpty { updated.overview = detailed.overview }
+        updated.ratings = []
+        if let dbScore = detailed.score, dbScore > 0 {
+            updated.ratings.append(ExternalRating(
+                mediaId: updated.id,
+                source: .douban,
+                score: dbScore,
+                voteCount: detailed.voteCount
+            ))
+        }
+        updated.matchConfidence = 100
+
+        // Cross-enrich IMDb details & HD poster via discovered IMDb ID or English subTitle
+        var imdbMeta: IMDbEnrichedMetadata? = nil
+        if let tt = updated.imdbId, tt.hasPrefix("tt") {
+            imdbMeta = await IMDbLookupService.fetchDetailsById(tt, fallbackTitle: updated.title, preferredType: updated.mediaType)
+        } else if !detailed.subTitle.isEmpty {
+            let parsed = ParsedMediaFilename(
+                cleanTitle: detailed.subTitle,
+                releaseYear: detailed.releaseYear,
+                season: updated.mediaType == .tv ? 1 : nil
+            )
+            imdbMeta = try? await IMDbLookupService.resolveFromParsedFilename(parsed, minConfidence: 55)
+        }
+        if let imdb = imdbMeta {
+            updated.imdbId = imdb.imdbId
+            if updated.posterURL?.isEmpty ?? true, let p = imdb.posterURL { updated.posterURL = p }
+            if updated.director.isEmpty && !imdb.director.isEmpty { updated.director = imdb.director }
+            if updated.cast.isEmpty && !imdb.cast.isEmpty { updated.cast = imdb.cast }
+            if updated.overview.isEmpty && !imdb.overview.isEmpty { updated.overview = imdb.overview }
+            if let score = imdb.ratingScore, score > 0 {
+                updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: score, voteCount: imdb.ratingVotes))
+            } else if let offline = try? database.lookupImdbOfflineRating(imdbId: imdb.imdbId) {
+                updated.ratings.append(ExternalRating(mediaId: updated.id, source: .imdb, score: offline.averageRating, voteCount: offline.numVotes))
+            }
+        }
+        if let poster = updated.posterURL, !poster.isEmpty,
+           let hex = await PosterDiskCache.shared.dominantAccentHex(for: poster) {
+            updated.accentHex = hex
+        }
+
+        do {
+            try database.upsertMediaItem(updated)
+            _ = deduplicateAndCleanLibrary(removeSmallAds: false, silent: true)
+            reloadLibrary()
+            selectedMediaId = updated.id
+            rematchTargetMedia = nil
+            showToast("已通过豆瓣精准匹配：《\(updated.title)》(\(updated.releaseYear))")
+        } catch {
+            showToast("保存豆瓣匹配失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Renames a media item to the user-specified title/year/type, clears stale/wrong metadata bindings,
+    /// and immediately re-runs Douban + IMDb (+ TMDB) auto-matching based on the corrected name!
+    func renameAndAutoRematch(
+        for item: MediaItem,
+        newTitle: String,
+        newYear: Int?,
+        newMediaType: MediaType,
+        imdbId: String? = nil,
+        doubanURLOrId: String? = nil
+    ) async {
+        guard let database else { return }
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast("请输入正确的影片名称")
+            return
+        }
+
+        isScrapingTMDB = true
+        defer { isScrapingTMDB = false }
+
+        var updated = item
+        updated.title = trimmed
+        updated.originalTitle = trimmed
+        updated.mediaType = newMediaType
+        if let newYear, (1900...2035).contains(newYear) {
+            updated.releaseYear = newYear
+        }
+        updated.imdbId = nil
+        updated.doubanId = nil
+        updated.tmdbId = nil
+        updated.posterURL = nil
+        updated.backdropURL = nil
+        updated.director = ""
+        updated.cast = []
+        updated.ratings = []
+        if !updated.overview.hasPrefix("来自 115") && !updated.overview.hasPrefix("本地目录") {
+            updated.overview = ""
+        }
+        if let imdbId, !imdbId.trimmingCharacters(in: .whitespaces).isEmpty {
+            updated.imdbId = imdbId.trimmingCharacters(in: .whitespaces)
+        }
+        if let rawDouban = doubanURLOrId, let dId = DoubanSyncService.extractDoubanId(from: rawDouban) {
+            updated.doubanId = dId
+        }
+
+        try? database.upsertMediaItem(updated)
+        rematchTargetMedia = nil
+        showToast("正在按新片名《\(trimmed)》重新匹配豆瓣与 IMDb...")
+
+        let enriched = await enrichMetadataMultiEngine(for: updated, silent: false, forceResetExistingMatch: false)
+        var finalItem = enriched
+        finalItem.matchConfidence = max(finalItem.matchConfidence, 95)
+        try? database.upsertMediaItem(finalItem)
+        _ = deduplicateAndCleanLibrary(removeSmallAds: false, silent: true)
+        reloadLibrary()
+        if mediaItems.contains(where: { $0.id == finalItem.id }) {
+            selectedMediaId = finalItem.id
         }
     }
 

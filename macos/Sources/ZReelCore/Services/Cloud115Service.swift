@@ -105,6 +105,7 @@ public struct Cloud115FileItem: Identifiable, Equatable, Hashable, Sendable {
     public let pickCode: String
     public let name: String
     public let sizeBytes: Int64
+    public let durationSeconds: Double
     public let isDirectory: Bool
     public let isVideo: Bool
 
@@ -118,6 +119,7 @@ public struct Cloud115FileItem: Identifiable, Equatable, Hashable, Sendable {
         pickCode: String,
         name: String,
         sizeBytes: Int64,
+        durationSeconds: Double = 0,
         isDirectory: Bool,
         isVideo: Bool
     ) {
@@ -126,6 +128,7 @@ public struct Cloud115FileItem: Identifiable, Equatable, Hashable, Sendable {
         self.pickCode = pickCode
         self.name = name
         self.sizeBytes = sizeBytes
+        self.durationSeconds = durationSeconds
         self.isDirectory = isDirectory
         self.isVideo = isVideo
     }
@@ -175,12 +178,64 @@ public struct Cloud115GroupedEpisode: Equatable, Hashable, Sendable {
     }
 }
 
+public struct Cloud115PathNode: Equatable, Hashable, Sendable {
+    public let cid: String
+    public let name: String
+
+    public init(cid: String, name: String) {
+        self.cid = cid
+        self.name = name
+    }
+}
+
+public struct Cloud115FileFolderInfo: Equatable, Hashable, Sendable {
+    public let pickCode: String
+    public let fileId: String
+    public let parentCID: String
+    public let fileName: String
+    public let folderPath: [String]
+    public let pathNodes: [Cloud115PathNode]
+
+    public var suggestedTitles: [String] {
+        EpisodeOrderingService.candidateFolderTitles(from: folderPath).map(\.clean)
+    }
+
+    /// Deepest dedicated show/movie folder node (skips `根目录`, `美剧`, `Season 1`, `中英双语字幕`, etc.).
+    public var dedicatedFolderNode: Cloud115PathNode? {
+        for node in pathNodes.reversed() {
+            let trimmed = node.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !node.cid.isEmpty, node.cid != "0" else { continue }
+            if EpisodeOrderingService.isCollectionOrCategoryFolder(trimmed) { continue }
+            return node
+        }
+        return nil
+    }
+
+    public init(
+        pickCode: String,
+        fileId: String = "",
+        parentCID: String = "",
+        fileName: String,
+        folderPath: [String],
+        pathNodes: [Cloud115PathNode] = []
+    ) {
+        self.pickCode = pickCode
+        self.fileId = fileId
+        self.parentCID = parentCID
+        self.fileName = fileName
+        self.folderPath = folderPath
+        self.pathNodes = pathNodes
+    }
+}
+
 public struct Cloud115GroupedIngestEntry: Equatable, Hashable, Sendable {
     public let title: String
     public let releaseYear: Int?
     public let mediaType: MediaType
     public let primaryFile: Cloud115FileItem
+    public let alternateFiles: [Cloud115FileItem]
     public let episodes: [Cloud115GroupedEpisode]
+    public let folderPath: [String]
 
     public var seasonCount: Int {
         Set(episodes.map(\.seasonNumber)).count
@@ -191,13 +246,17 @@ public struct Cloud115GroupedIngestEntry: Equatable, Hashable, Sendable {
         releaseYear: Int?,
         mediaType: MediaType,
         primaryFile: Cloud115FileItem,
-        episodes: [Cloud115GroupedEpisode]
+        alternateFiles: [Cloud115FileItem] = [],
+        episodes: [Cloud115GroupedEpisode],
+        folderPath: [String] = []
     ) {
         self.title = title
         self.releaseYear = releaseYear
         self.mediaType = mediaType
         self.primaryFile = primaryFile
+        self.alternateFiles = alternateFiles
         self.episodes = episodes
+        self.folderPath = folderPath
     }
 }
 
@@ -424,6 +483,7 @@ public actor Cloud115Service {
             let cid = stringValue(row["cid"])
             let pc = (row["pc"] as? String) ?? ""
             let size = int64Value(row["s"])
+            let duration = doubleValue(row["play_long"])
             let isDir = fid.isEmpty
             let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
             let isVideo = !isDir && (videoExtensions.contains(ext) || int64Value(row["iv"]) == 1)
@@ -433,6 +493,7 @@ public actor Cloud115Service {
                 pickCode: pc,
                 name: name,
                 sizeBytes: size,
+                durationSeconds: duration,
                 isDirectory: isDir,
                 isVideo: isVideo
             )
@@ -699,15 +760,26 @@ public actor Cloud115Service {
 
             for item in items {
                 if item.isDirectory {
+                    if Self.isJunkFolderName(item.name) { continue }
                     if current.depth < maxDepth,
                        !item.fileId.isEmpty,
                        visitedCIDs.insert(item.fileId).inserted {
                         queue.append((item.fileId, current.path + [item.name], current.depth + 1))
                     }
                 } else if item.isVideo && !item.pickCode.isEmpty {
-                    let lower = item.name.lowercased()
-                    if lower.contains("sample") || lower.contains("trailer") { continue }
-                    if item.sizeBytes > 0 && item.sizeBytes < 5_000_000 { continue }
+                    let hasEp = EpisodeOrderingService.extractSeasonAndEpisode(
+                        from: item.name,
+                        folderPath: current.path
+                    ) != nil
+                    if Self.isJunkOrAdVideo(
+                        fileName: item.name,
+                        folderPath: current.path,
+                        sizeBytes: item.sizeBytes,
+                        durationSeconds: item.durationSeconds,
+                        isEpisode: hasEp
+                    ) {
+                        continue
+                    }
                     collected.append(Cloud115ScannedVideo(file: item, folderPath: current.path))
                     if collected.count >= maxVideos { break }
                 }
@@ -721,17 +793,97 @@ public actor Cloud115Service {
         return collected
     }
 
-    /// Pure grouper: aggregates multi-season TV episodes into ONE series entry per show while keeping standalone movies separate.
+    public static let minMovieBytes: Int64 = 150_000_000          // 150 MB — filters ads, intros, promos & trailers
+    public static let minEpisodeBytes: Int64 = 40_000_000         // 40 MB  — filters tiny ad clips while keeping short sitcom/anime episodes
+    public static let minMovieDurationSeconds: Double = 600       // 10 min — filters short ad/promo/trailer/bonus clips
+    public static let minEpisodeDurationSeconds: Double = 180     // 3 min  — filters OP/ED/commercial clips while keeping short episodes
+
+    private static let junkFolderKeywords: [String] = [
+        "sample", "samples", "trailer", "trailers", "extras", "extra", "bonus",
+        "featurettes", "featurette", "behind the scenes", "deleted scenes", "interviews",
+        "specials", "sp", "ncop", "nced", "cm", "pv", "ova_extra", "menu", "menus",
+        "花絮", "预告", "宣传", "特典", "彩蛋", "广告", "试看"
+    ]
+
+    private static let junkFileKeywords: [String] = [
+        "sample", "trailer", "teaser", "promo", "bonus", "featurette", "interview",
+        "behind the scenes", "behind.the.scenes", "deleted scene", "making of", "making.of",
+        "ncop", "nced", "creditless", "advert", "commercial",
+        "预告", "花絮", "片花", "宣传片", "宣传", "特辑", "特典", "彩蛋", "幕后", "采访", "试看",
+        "广告", "福利", "地址发布", "发布页", "防走丢", "最新网址", "最新地址", "扫码", "二维码",
+        "公众号", "关注", "免责声明", "澳门", "赌场", "博彩", "棋牌", "体育直播", "网址导航",
+        "片头", "片尾", "先导片"
+    ]
+
+    public static func isJunkFolderName(_ name: String) -> Bool {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        let tokens = lower.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        return junkFolderKeywords.contains { kw in
+            let isShortASCII = kw.count <= 3 && kw.unicodeScalars.allSatisfy(\.isASCII)
+            if isShortASCII {
+                return lower == kw || tokens.contains(kw)
+            }
+            return lower == kw || lower.contains(kw)
+        }
+    }
+
+    public static func isJunkOrAdVideo(
+        fileName: String,
+        folderPath: [String] = [],
+        sizeBytes: Int64,
+        durationSeconds: Double = 0,
+        isEpisode: Bool
+    ) -> Bool {
+        if folderPath.contains(where: { isJunkFolderName($0) }) {
+            return true
+        }
+        let lower = fileName.lowercased()
+        if junkFileKeywords.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let sizeThreshold = isEpisode ? minEpisodeBytes : minMovieBytes
+        if sizeBytes > 0 && sizeBytes < sizeThreshold {
+            return true
+        }
+        let durationThreshold = isEpisode ? minEpisodeDurationSeconds : minMovieDurationSeconds
+        if durationSeconds > 0 && durationSeconds < durationThreshold {
+            return true
+        }
+        return false
+    }
+
+    /// Pure grouper:
+    /// 1) Filters out ad/promo/trailer/extra/tiny/short clips (< 150MB or < 10m for movies, < 40MB or < 3m for episodes)
+    /// 2) Unifies TV series under their dedicated 115 folder name so heterogeneously named episodes merge into ONE series
+    /// 3) Uses dedicated single-movie 115 folder names to assist clean Chinese naming while protecting multi-movie collection folders
+    /// 4) Prunes smaller companion clips inside the same movie folder (< 25% of main feature & < 800MB)
+    /// 5) Merges duplicate same-title movies into ONE movie entry with 1:N `alternateFiles`
     public static func groupScannedVideos(_ scanned: [Cloud115ScannedVideo]) -> [Cloud115GroupedIngestEntry] {
-        var tvBuckets: [String: (title: String, year: Int?, episodes: [Cloud115GroupedEpisode])] = [:]
+        var tvBuckets: [String: (title: String, year: Int?, episodes: [Cloud115GroupedEpisode], folderPath: [String])] = [:]
         var tvOrder: [String] = []
-        var movieEntries: [Cloud115GroupedIngestEntry] = []
+        var rawMovies: [(item: Cloud115ScannedVideo, title: String, year: Int?)] = []
 
         for item in scanned {
             let file = item.file
             let parsed = MediaFilenameParser.parse(file.name)
             let se = EpisodeOrderingService.extractSeasonAndEpisode(from: file.name, folderPath: item.folderPath)
-            let inferred = EpisodeOrderingService.inferSeriesTitleAndYear(filename: file.name, folderPath: item.folderPath)
+            let isEp = (se != nil)
+            if isJunkOrAdVideo(
+                fileName: file.name,
+                folderPath: item.folderPath,
+                sizeBytes: file.sizeBytes,
+                durationSeconds: file.durationSeconds,
+                isEpisode: isEp
+            ) {
+                continue
+            }
+
+            let inferred = EpisodeOrderingService.inferSeriesTitleAndYear(
+                filename: file.name,
+                folderPath: item.folderPath,
+                isEpisode: isEp
+            )
             let displayTitle = inferred.title.isEmpty ? (parsed.cleanTitle.isEmpty ? file.name : parsed.cleanTitle) : inferred.title
             let year = inferred.releaseYear ?? parsed.releaseYear
 
@@ -739,12 +891,16 @@ public actor Cloud115Service {
                 let key = normalizeGroupKey(displayTitle)
                 if tvBuckets[key] == nil {
                     tvOrder.append(key)
-                    tvBuckets[key] = (title: displayTitle, year: year, episodes: [])
-                } else if tvBuckets[key]?.year == nil, let year {
-                    tvBuckets[key]?.year = year
+                    tvBuckets[key] = (title: displayTitle, year: year, episodes: [], folderPath: item.folderPath)
+                } else {
+                    if tvBuckets[key]?.year == nil, let year {
+                        tvBuckets[key]?.year = year
+                    }
+                    if tvBuckets[key]?.folderPath.isEmpty == true, !item.folderPath.isEmpty {
+                        tvBuckets[key]?.folderPath = item.folderPath
+                    }
                 }
                 let ep = Cloud115GroupedEpisode(seasonNumber: se.season, episodeNumber: se.episode, file: file)
-                // Deduplicate identical pickCode or exact (season, episode) keeping larger file
                 if let existingIdx = tvBuckets[key]?.episodes.firstIndex(where: {
                     $0.file.pickCode == file.pickCode || ($0.seasonNumber == se.season && $0.episodeNumber == se.episode)
                 }) {
@@ -755,13 +911,109 @@ public actor Cloud115Service {
                     tvBuckets[key]?.episodes.append(ep)
                 }
             } else {
-                movieEntries.append(Cloud115GroupedIngestEntry(
-                    title: displayTitle,
-                    releaseYear: year,
-                    mediaType: .movie,
-                    primaryFile: file,
-                    episodes: []
-                ))
+                rawMovies.append((item: item, title: displayTitle, year: year))
+            }
+        }
+
+        // Promote numbered sibling files (e.g. `不死法医01..22.mp4` or `绝命毒师 10.mkv` matching an existing TV bucket) into TV series
+        var siblingCountsByFolderStem: [String: Set<Int>] = [:]
+        for m in rawMovies {
+            if let trailing = EpisodeOrderingService.extractTrailingNumberStem(from: m.item.file.name) {
+                let folderKey = m.item.file.categoryId.isEmpty ? m.item.folderPath.joined(separator: "/") : m.item.file.categoryId
+                let stemKey = "\(folderKey)|\(normalizeGroupKey(trailing.stem))"
+                siblingCountsByFolderStem[stemKey, default: []].insert(trailing.episode)
+            }
+        }
+
+        var remainingMovies: [(item: Cloud115ScannedVideo, title: String, year: Int?)] = []
+        for m in rawMovies {
+            if let trailing = EpisodeOrderingService.extractTrailingNumberStem(from: m.item.file.name) {
+                let folderCandidate = EpisodeOrderingService.candidateFolderTitles(from: m.item.folderPath).first
+                let preferredShowTitle = folderCandidate?.clean ?? trailing.stem
+                let normPreferred = normalizeGroupKey(preferredShowTitle)
+                let normStem = normalizeGroupKey(trailing.stem)
+                let folderKey = m.item.file.categoryId.isEmpty ? m.item.folderPath.joined(separator: "/") : m.item.file.categoryId
+                let siblingCount = siblingCountsByFolderStem["\(folderKey)|\(normStem)"]?.count ?? 0
+                if tvBuckets[normPreferred] != nil || tvBuckets[normStem] != nil || siblingCount >= 2 {
+                    let targetKey = tvBuckets[normPreferred] != nil ? normPreferred : (tvBuckets[normStem] != nil ? normStem : normPreferred)
+                    let folderSeason = m.item.folderPath.reversed().compactMap { EpisodeOrderingService.extractSeasonNumber(fromFolderName: $0) }.first ?? 1
+                    if tvBuckets[targetKey] == nil {
+                        tvOrder.append(targetKey)
+                        tvBuckets[targetKey] = (title: preferredShowTitle, year: folderCandidate?.year ?? m.year, episodes: [], folderPath: m.item.folderPath)
+                    }
+                    let ep = Cloud115GroupedEpisode(seasonNumber: folderSeason, episodeNumber: trailing.episode, file: m.item.file)
+                    if let existingIdx = tvBuckets[targetKey]?.episodes.firstIndex(where: {
+                        $0.file.pickCode == m.item.file.pickCode || ($0.seasonNumber == folderSeason && $0.episodeNumber == trailing.episode)
+                    }) {
+                        if let existing = tvBuckets[targetKey]?.episodes[existingIdx], m.item.file.sizeBytes > existing.file.sizeBytes {
+                            tvBuckets[targetKey]?.episodes[existingIdx] = ep
+                        }
+                    } else {
+                        tvBuckets[targetKey]?.episodes.append(ep)
+                    }
+                    continue
+                }
+            }
+            remainingMovies.append(m)
+        }
+        rawMovies = remainingMovies
+
+        // Prune smaller bonus/ad companion clips sitting inside the exact same leaf folder as a full feature movie
+        var maxSizeByLeafFolder: [String: Int64] = [:]
+        var distinctMovieTitlesByLeafFolder: [String: Set<String>] = [:]
+        for m in rawMovies {
+            let folderKey = m.item.file.categoryId.isEmpty ? m.item.folderPath.joined(separator: "/") : m.item.file.categoryId
+            if m.item.file.sizeBytes > (maxSizeByLeafFolder[folderKey] ?? 0) {
+                maxSizeByLeafFolder[folderKey] = m.item.file.sizeBytes
+            }
+            distinctMovieTitlesByLeafFolder[folderKey, default: []].insert(normalizeGroupKey(m.title))
+        }
+
+        // Group movies by normalized title so multiple resolutions/versions merge into 1 movie card (1:N sources)
+        var movieBuckets: [String: (title: String, year: Int?, files: [Cloud115FileItem], folderPath: [String])] = [:]
+        var movieOrder: [String] = []
+        for m in rawMovies {
+            let folderKey = m.item.file.categoryId.isEmpty ? m.item.folderPath.joined(separator: "/") : m.item.file.categoryId
+            let maxInFolder = maxSizeByLeafFolder[folderKey] ?? m.item.file.sizeBytes
+            if maxInFolder >= 600_000_000,
+               m.item.file.sizeBytes > 0,
+               m.item.file.sizeBytes < 800_000_000,
+               Double(m.item.file.sizeBytes) < Double(maxInFolder) * 0.25 {
+                // Companion bonus/ad clip next to a much larger main movie file -> skip!
+                continue
+            }
+
+            // If this leaf folder holds only ONE unique movie (dedicated single-movie folder like `日本电影/花束般的恋爱 (2021)/...`),
+            // let the dedicated 115 folder name assist with clean Chinese naming!
+            let isSingleMovieFolder = (distinctMovieTitlesByLeafFolder[folderKey]?.count ?? 0) == 1
+            var finalTitle = m.title
+            var finalYear = m.year
+            if isSingleMovieFolder {
+                let folderAssisted = EpisodeOrderingService.inferSeriesTitleAndYear(
+                    filename: m.item.file.name,
+                    folderPath: m.item.folderPath,
+                    isEpisode: false,
+                    preferFolderForSingleMovie: true
+                )
+                if !folderAssisted.title.isEmpty {
+                    finalTitle = folderAssisted.title
+                }
+                if finalYear == nil {
+                    finalYear = folderAssisted.releaseYear
+                }
+            }
+
+            let key = normalizeGroupKey(finalTitle)
+            if movieBuckets[key] == nil {
+                movieOrder.append(key)
+                movieBuckets[key] = (title: finalTitle, year: finalYear, files: [m.item.file], folderPath: m.item.folderPath)
+            } else {
+                if movieBuckets[key]?.year == nil, let y = finalYear {
+                    movieBuckets[key]?.year = y
+                }
+                if movieBuckets[key]?.files.contains(where: { $0.pickCode == m.item.file.pickCode }) == false {
+                    movieBuckets[key]?.files.append(m.item.file)
+                }
             }
         }
 
@@ -778,11 +1030,166 @@ public actor Cloud115Service {
                 releaseYear: bucket.year,
                 mediaType: .tv,
                 primaryFile: sortedEps[0].file,
-                episodes: sortedEps
+                episodes: sortedEps,
+                folderPath: bucket.folderPath
             ))
         }
-        result.append(contentsOf: movieEntries)
+        for key in movieOrder {
+            guard let bucket = movieBuckets[key], !bucket.files.isEmpty else { continue }
+            let sortedFiles = bucket.files.sorted { $0.sizeBytes > $1.sizeBytes }
+            result.append(Cloud115GroupedIngestEntry(
+                title: bucket.title,
+                releaseYear: bucket.year,
+                mediaType: .movie,
+                primaryFile: sortedFiles[0],
+                alternateFiles: Array(sortedFiles.dropFirst()),
+                episodes: [],
+                folderPath: bucket.folderPath
+            ))
+        }
         return result
+    }
+
+    /// Parses `https://webapi.115.com/files/get_info` or `files/video` JSON (handles both `data: {...}` and `data: [{...}]` shapes).
+    public static func parseFileInfoResponse(_ data: Data, fallbackPickCode: String = "") -> Cloud115FileFolderInfo? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let state = obj["state"] as? Bool, !state { return nil }
+        let payload: [String: Any] = (obj["data"] as? [String: Any])
+            ?? (obj["data"] as? [[String: Any]])?.first
+            ?? obj
+
+        let fileName = (payload["file_name"] as? String)
+            ?? (payload["n"] as? String)
+            ?? (obj["file_name"] as? String)
+            ?? ""
+        let pc = (payload["pick_code"] as? String)
+            ?? (payload["pickcode"] as? String)
+            ?? (payload["pc"] as? String)
+            ?? (obj["pick_code"] as? String)
+            ?? fallbackPickCode
+        let fileId = {
+            for candidate in [payload["file_id"], payload["fid"], obj["file_id"]] {
+                let s = stringValue(candidate)
+                if !s.isEmpty { return s }
+            }
+            return ""
+        }()
+        let parentCID = {
+            for candidate in [payload["parent_id"], payload["cid"], payload["category_id"], obj["parent_id"], obj["cid"]] {
+                let s = stringValue(candidate)
+                if !s.isEmpty && s != "0" { return s }
+            }
+            return ""
+        }()
+
+        let rawPaths = (payload["paths"] as? [[String: Any]])
+            ?? (obj["paths"] as? [[String: Any]])
+            ?? []
+        var folderPath: [String] = []
+        var pathNodes: [Cloud115PathNode] = []
+        for entry in rawPaths {
+            let name = ((entry["file_name"] as? String)
+                ?? (entry["name"] as? String)
+                ?? (entry["n"] as? String)
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let cid = stringValue(entry["file_id"]).isEmpty ? stringValue(entry["cid"]) : stringValue(entry["file_id"])
+            folderPath.append(name)
+            pathNodes.append(Cloud115PathNode(cid: cid, name: name))
+        }
+        guard !folderPath.isEmpty || !fileName.isEmpty || !parentCID.isEmpty || !fileId.isEmpty else { return nil }
+        return Cloud115FileFolderInfo(
+            pickCode: pc,
+            fileId: fileId,
+            parentCID: parentCID,
+            fileName: fileName,
+            folderPath: folderPath,
+            pathNodes: pathNodes
+        )
+    }
+
+    /// Live-fetches real 115 filename, parent folder CID, and full directory breadcrumb for a `pickCode`.
+    /// Uses `webapi.115.com/files/video?pickcode=` first (proven reliable with pickCode -> returns `file_id`, `parent_id`, `file_name`),
+    /// then queries `webapi.115.com/files/get_info?file_id=` for the full `paths` breadcrumb hierarchy.
+    public func fetchFileFolderInfo(
+        pickCode: String,
+        cookie: String,
+        userAgent: String = Cloud115Service.defaultUserAgent
+    ) async -> Cloud115FileFolderInfo? {
+        let cleanedCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pc = pickCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedCookie.isEmpty, !pc.isEmpty else { return nil }
+
+        var resolvedFileName = ""
+        var resolvedFileId = ""
+        var resolvedParentCID = ""
+        var resolvedFolderPath: [String] = []
+        var resolvedPathNodes: [Cloud115PathNode] = []
+
+        // Step 1: Query `webapi.115.com/files/video?pickcode=<pc>` (proven reliable for pickCode -> file_name, file_id, parent_id)
+        if let videoURL = URL(string: "https://webapi.115.com/files/video?pickcode=\(pc)&share_id=0&local=1") {
+            var req = makeRequest(url: videoURL, cookie: cleanedCookie, userAgent: userAgent)
+            req.timeoutInterval = 10.0
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let vInfo = Self.parseFileInfoResponse(data, fallbackPickCode: pc) {
+                resolvedFileName = vInfo.fileName
+                resolvedFileId = vInfo.fileId
+                resolvedParentCID = vInfo.parentCID
+                if !vInfo.folderPath.isEmpty {
+                    resolvedFolderPath = vInfo.folderPath
+                    resolvedPathNodes = vInfo.pathNodes
+                }
+            }
+        }
+
+        // Step 2: Query `webapi.115.com/files/get_info?file_id=<fid|parentCID>` to retrieve full `paths` breadcrumb
+        let lookupId = !resolvedFileId.isEmpty ? resolvedFileId : resolvedParentCID
+        if !lookupId.isEmpty,
+           var comps = URLComponents(string: "https://webapi.115.com/files/get_info") {
+            comps.queryItems = [URLQueryItem(name: "file_id", value: lookupId)]
+            if let url = comps.url {
+                var req = makeRequest(url: url, cookie: cleanedCookie, userAgent: userAgent)
+                req.timeoutInterval = 10.0
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let gInfo = Self.parseFileInfoResponse(data, fallbackPickCode: pc) {
+                    if resolvedFileName.isEmpty { resolvedFileName = gInfo.fileName }
+                    if resolvedParentCID.isEmpty { resolvedParentCID = gInfo.parentCID }
+                    if !gInfo.folderPath.isEmpty {
+                        resolvedFolderPath = gInfo.folderPath
+                        resolvedPathNodes = gInfo.pathNodes
+                    }
+                }
+            }
+        }
+
+        // Step 3: Direct fallback `get_info?pick_code=<pc>` if Step 1+2 returned nothing
+        if resolvedFileName.isEmpty && resolvedFolderPath.isEmpty && resolvedParentCID.isEmpty,
+           var comps = URLComponents(string: "https://webapi.115.com/files/get_info") {
+            comps.queryItems = [URLQueryItem(name: "pick_code", value: pc)]
+            if let url = comps.url {
+                var req = makeRequest(url: url, cookie: cleanedCookie, userAgent: userAgent)
+                req.timeoutInterval = 10.0
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let fallbackInfo = Self.parseFileInfoResponse(data, fallbackPickCode: pc) {
+                    return fallbackInfo
+                }
+            }
+        }
+
+        guard !resolvedFileName.isEmpty || !resolvedFolderPath.isEmpty || !resolvedParentCID.isEmpty else {
+            return nil
+        }
+        return Cloud115FileFolderInfo(
+            pickCode: pc,
+            fileId: resolvedFileId,
+            parentCID: resolvedParentCID,
+            fileName: resolvedFileName,
+            folderPath: resolvedFolderPath,
+            pathNodes: resolvedPathNodes
+        )
     }
 
     private static func normalizeGroupKey(_ raw: String) -> String {
@@ -793,6 +1200,7 @@ public actor Cloud115Service {
 
     public func searchFiles(
         keyword: String,
+        limit: Int = 100,
         cookie: String,
         userAgent: String = Cloud115Service.defaultUserAgent
     ) async throws -> [Cloud115FileItem] {
@@ -803,7 +1211,7 @@ public actor Cloud115Service {
         comps.queryItems = [
             URLQueryItem(name: "search_value", value: q),
             URLQueryItem(name: "fc_mix", value: "0"),
-            URLQueryItem(name: "limit", value: "30"),
+            URLQueryItem(name: "limit", value: "\(min(500, max(1, limit)))"),
             URLQueryItem(name: "offset", value: "0"),
             URLQueryItem(name: "format", value: "json")
         ]

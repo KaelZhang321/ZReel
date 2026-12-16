@@ -24,7 +24,8 @@ public enum LocalDirectoryScanner {
     public static func scan(
         directory: URL,
         into database: LibraryDatabase,
-        minFileSizeBytes: Int64 = 10_000_000
+        minFileSizeBytes: Int64 = Cloud115Service.minMovieBytes,
+        minEpisodeSizeBytes: Int64? = nil
     ) throws -> LocalScanReport {
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -52,13 +53,28 @@ public enum LocalDirectoryScanner {
         for case let fileURL as URL in enumerator {
             let ext = fileURL.pathExtension.lowercased()
             guard videoExtensions.contains(ext) else { continue }
-            let lowerName = fileURL.lastPathComponent.lowercased()
-            if lowerName.contains("sample") || lowerName.contains("trailer") { continue }
+            let relPathComponents = fileURL.deletingLastPathComponent().pathComponents.filter { $0 != "/" }
+            let parentFolders = Array(relPathComponents.suffix(3))
 
             let vals = try? fileURL.resourceValues(forKeys: Set(keys))
             guard vals?.isRegularFile == true else { continue }
             let fileSize = Int64(vals?.fileSize ?? 0)
-            guard fileSize >= minFileSizeBytes else { continue }
+
+            let se = EpisodeOrderingService.extractSeasonAndEpisode(from: fileURL.lastPathComponent, folderPath: parentFolders)
+            let isEp = (se != nil)
+            let effectiveMinSize = isEp
+                ? (minEpisodeSizeBytes ?? min(minFileSizeBytes, Cloud115Service.minEpisodeBytes))
+                : minFileSizeBytes
+            guard fileSize >= effectiveMinSize else { continue }
+
+            if Cloud115Service.isJunkOrAdVideo(
+                fileName: fileURL.lastPathComponent,
+                folderPath: parentFolders,
+                sizeBytes: 0,
+                isEpisode: isEp
+            ) {
+                continue
+            }
 
             scannedFiles += 1
             let uri = fileURL.path
@@ -69,30 +85,30 @@ public enum LocalDirectoryScanner {
             }
 
             let parsed = MediaFilenameParser.parse(fileURL.lastPathComponent)
-            let relPathComponents = fileURL.deletingLastPathComponent().pathComponents.filter { $0 != "/" }
-            let parentFolders = Array(relPathComponents.suffix(3))
             let adjacentSubs = SubtitleParser.discoverAdjacentSubtitles(for: fileURL)
             let hasZhSub = parsed.hasZhSub || adjacentSubs.contains { sub in
                 let n = sub.lastPathComponent.lowercased()
                 return n.contains("chs") || n.contains("cht") || n.contains("zh") || n.contains("中")
             }
 
-            let se = EpisodeOrderingService.extractSeasonAndEpisode(from: fileURL.lastPathComponent, folderPath: parentFolders)
             let inferred = EpisodeOrderingService.inferSeriesTitleAndYear(filename: fileURL.lastPathComponent, folderPath: parentFolders)
             let resolvedTitle = inferred.title.isEmpty ? parsed.cleanTitle : inferred.title
             let resolvedYear = inferred.releaseYear ?? parsed.releaseYear
             let mediaType: MediaType = (se != nil || parsed.season != nil || parsed.episode != nil) ? .tv : .movie
-            let existingTV: MediaItem? = (mediaType == .tv)
-                ? (try? database.fetchAllMedia()).flatMap { all in
-                    all.first { $0.mediaType == .tv && $0.title.caseInsensitiveCompare(resolvedTitle) == .orderedSame }
+            let existingMatch: MediaItem? = (try? database.fetchAllMedia()).flatMap { all in
+                all.first { item in
+                    guard item.mediaType == mediaType else { return false }
+                    guard item.title.caseInsensitiveCompare(resolvedTitle) == .orderedSame else { return false }
+                    if mediaType == .movie, let y = resolvedYear, abs(y - item.releaseYear) > 1 { return false }
+                    return true
                 }
-                : nil
+            }
 
-            let mediaId = existingTV?.id ?? "local-\(UUID().uuidString.prefix(12))"
-            if existingTV == nil {
+            let mediaId = existingMatch?.id ?? "local-\(UUID().uuidString.prefix(12))"
+            if existingMatch == nil {
                 existingCount += 1
             }
-            let frameCode = existingTV?.frameCode ?? String(format: "%02dA", existingCount)
+            let frameCode = existingMatch?.frameCode ?? String(format: "%02dA", existingCount)
 
             let source = MediaSource(
                 id: "src-\(UUID().uuidString.prefix(12))",
@@ -109,7 +125,7 @@ public enum LocalDirectoryScanner {
                 isAvailable: true
             )
 
-            var episodes = existingTV?.episodes ?? []
+            var episodes = existingMatch?.episodes ?? []
             if let se {
                 let ep = Episode(
                     id: "\(mediaId)-s\(se.season)e\(se.episode)",
@@ -126,10 +142,12 @@ public enum LocalDirectoryScanner {
                 episodes = EpisodeOrderingService.sortEpisodes(episodes)
             }
 
-            if var tvItem = existingTV {
-                tvItem.sources.append(source)
-                tvItem.episodes = episodes
-                try database.upsertMediaItem(tvItem)
+            if var existing = existingMatch {
+                if !existing.sources.contains(where: { $0.uri == uri }) {
+                    existing.sources.append(source)
+                }
+                existing.episodes = episodes
+                try database.upsertMediaItem(existing)
                 importedItems += 1
                 continue
             }

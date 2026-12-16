@@ -390,6 +390,25 @@ public final class LibraryDatabase: @unchecked Sendable {
         try upsertSourceInternal(source, mediaId: source.mediaId)
     }
 
+    /// Atomically replaces all `media_sources` for a `MediaItem` (used when collapsing flat per-episode sources into a single series summary source).
+    public func replaceSources(_ sources: [MediaSource], forMediaId mediaId: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try exec("BEGIN IMMEDIATE TRANSACTION;")
+        do {
+            try runPrepared("DELETE FROM media_sources WHERE media_id = ?;") { stmt in
+                bindText(stmt, 1, mediaId)
+            }
+            for src in sources {
+                try upsertSourceInternal(src, mediaId: mediaId)
+            }
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
     public func updateActivity(_ activity: UserActivity) throws {
         lock.lock()
         defer { lock.unlock() }
