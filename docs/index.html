@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en" data-lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,13 +8,26 @@
     try {
       document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem("color-scheme") ?? "light dark";
     } catch (_) {}
+    try {
+      var qLang = new URLSearchParams(location.search).get("lang");
+      var savedLang = (qLang === "zh" || qLang === "en") ? qLang : localStorage.getItem("zreel-lang");
+      var initLang = savedLang === "zh" ? "zh" : "en";
+      document.documentElement.dataset.lang = initLang;
+      document.documentElement.lang = initLang === "zh" ? "zh-CN" : "en";
+    } catch (_) {}
   </script>
-  <title>ZReel v1.6 — 本地优先 macOS 暗房胶片私人影院 × 115 云盘 × Rust P2P 边下边播</title>
-  <meta name="description" content="ZReel 是一款开源原生 macOS（SwiftUI + Rust Sidecar）暗房胶片私人影院：集 35mm 胶片影库、115 网盘多季剧集同步、Rust librqbit 边下边播、HLS 广告剔除代理、零 API Key 豆瓣/IMDb 评分、IPTV EPG 与暗房 ZIP/CBZ 漫画阅读于一体。">
-  <meta property="og:title" content="ZReel v1.6 — 本地优先 macOS 暗房胶片私人影院">
-  <meta property="og:description" content="35mm 暗房胶片影库 · 115 网盘多季统一与秒播 · Rust librqbit P2P 吐流 · HLS 广告剔除代理 · 174万 IMDb 离线评分 · 10段 Audio DSP · 暗房漫画阅读器">
+  <title>ZReel v1.6 — Local-First macOS Cinema Darkroom &amp; Personal Theater</title>
+  <meta name="description" content="ZReel is an open-source native macOS (SwiftUI + Rust sidecar) cinema darkroom personal theater combining a 35mm film-strip library, 115 Cloud Drive multi-season sync, Rust librqbit P2P streaming, an HLS ad-stripping proxy, zero-key Douban/IMDb metadata, IPTV EPG, and a ZIP/CBZ comic reader.">
+  <link rel="canonical" href="https://kaelzhang321.github.io/ZReel/">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23E8A849'/%3E%3Cstop offset='100%25' stop-color='%23B96D18'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 20h28v6L26.5 38H46v6H18v-6l19.5-12H18z' fill='%23090A0D'/%3E%3C/svg%3E">
+  <meta property="og:title" content="ZReel v1.6 — Local-First macOS Cinema Darkroom &amp; Personal Theater">
+  <meta property="og:description" content="35mm darkroom library · 115 Cloud Drive multi-season sync · Rust librqbit P2P streaming · HLS ad-stripping proxy · 1.74M offline IMDb ratings · 10-band Audio DSP · ZIP/CBZ comic reader.">
   <meta property="og:image" content="https://kaelzhang321.github.io/ZReel/screenshots/hero-banner.png">
+  <meta property="og:url" content="https://kaelzhang321.github.io/ZReel/">
   <meta property="og:type" content="website">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta name="twitter:card" content="summary_large_image">
   <style>
     :root {
       color-scheme: light dark;
@@ -29,45 +42,79 @@
       /* Cinema Darkroom (Dark) & Warm Editorial Paper (Light) tokens synced with Theme.swift */
       --bg: light-dark(#F6F4EF, #090A0D);
       --elevated: light-dark(#ECE9E1, #12141B);
-      --card: light-dark(#FFFFFF, #161922);
-      --inner: light-dark(#F1EFEA, #1D212D);
-      --border: light-dark(#DDD8CC, #262B38);
+      --card: light-dark(#FFFFFF, #151821);
+      --card-hover: light-dark(#FFFDF9, #1A1E2A);
+      --inner: light-dark(#F1EFEA, #1C202C);
+      --border: light-dark(#DDD8CC, #252A38);
+      --border-strong: light-dark(#C9C1B0, #343B4E);
       --nav-bg: light-dark(rgba(246, 244, 239, 0.86), rgba(9, 10, 13, 0.84));
-      --text-1: light-dark(#18191E, #F4F5F7);
-      --text-2: light-dark(#525766, #9CA3B5);
-      --text-3: light-dark(#767C8C, #6A7285);
-      --accent: light-dark(#B97315, #E8A849);
-      --accent-soft: light-dark(rgba(185, 115, 21, 0.11), rgba(232, 168, 73, 0.16));
-      --accent-border: light-dark(rgba(185, 115, 21, 0.34), rgba(232, 168, 73, 0.44));
+      --text-1: light-dark(#17181D, #F4F5F7);
+      --text-2: light-dark(#4F5463, #A0A7BA);
+      --text-3: light-dark(#6E7485, #727A8F);
+      --accent: light-dark(#B56F12, #E8A849);
+      --accent-soft: light-dark(rgba(181, 111, 18, 0.11), rgba(232, 168, 73, 0.15));
+      --accent-border: light-dark(rgba(181, 111, 18, 0.34), rgba(232, 168, 73, 0.42));
       --info: light-dark(#0284C7, #4CC9F0);
       --synced: light-dark(#15803D, #39C573);
-      --shadow: light-dark(0 14px 34px rgba(24, 25, 30, 0.08), 0 20px 50px rgba(0, 0, 0, 0.56));
-      --glow-a: light-dark(rgba(185, 115, 21, 0.10), rgba(232, 168, 73, 0.18));
+      --danger: light-dark(#B91C1C, #F87171);
+      --shadow: light-dark(0 12px 32px rgba(24, 25, 30, 0.07), 0 20px 48px rgba(0, 0, 0, 0.52));
+      --shadow-hover: light-dark(0 18px 40px rgba(24, 25, 30, 0.12), 0 26px 58px rgba(0, 0, 0, 0.68));
+      --glow-a: light-dark(rgba(185, 115, 21, 0.10), rgba(232, 168, 73, 0.16));
       --glow-b: light-dark(rgba(2, 132, 199, 0.07), rgba(76, 201, 240, 0.11));
       --radius-lg: 20px;
       --radius-md: 14px;
       --max-w: 1180px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
+    }
+
+    :root[data-lang="zh"] {
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "SF Pro Text", "Inter", system-ui, sans-serif;
+      --font-display: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "SF Pro Display", "Inter", system-ui, sans-serif;
     }
 
     *, *::before, *::after { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+
+    @media (prefers-reduced-motion: no-preference) {
+      html { scroll-behavior: smooth; }
+    }
+
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Inter", system-ui, sans-serif;
+      font-family: var(--font-sans);
       background:
-        radial-gradient(circle at 14% 0%, var(--glow-a), transparent 44%),
-        radial-gradient(circle at 86% 12%, var(--glow-b), transparent 38%),
+        radial-gradient(ellipse 68% 42% at 14% 0%, var(--glow-a), transparent 62%),
+        radial-gradient(ellipse 56% 36% at 86% 10%, var(--glow-b), transparent 60%),
         var(--bg);
       color: var(--text-1);
-      line-height: 1.62;
+      line-height: 1.64;
       overflow-x: clip;
       -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
 
     a { color: inherit; text-decoration: none; }
     img { max-width: 100%; height: auto; display: block; }
+    svg { display: block; flex-shrink: 0; }
     code, pre {
       font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+    }
+    :not(pre) > code {
+      background: var(--inner);
+      border: 1px solid var(--border);
+      padding: 0.12em 0.42em;
+      border-radius: 6px;
+      font-size: 0.86em;
+      color: var(--text-1);
+    }
+
+    /* Targeted typographic wrapping (never global) */
+    h1, h2, h3, .shot-title, th { text-wrap: balance; }
+    p, li { text-wrap: pretty; }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
 
     .container {
@@ -82,9 +129,52 @@
       padding: 0;
       margin: -1px;
       overflow: hidden;
-      clip: rect(0, 0, 0, 0);
+      clip-path: inset(50%);
       white-space: nowrap;
       border: 0;
+    }
+
+    .skip-link {
+      position: fixed;
+      inset-block-start: -100%;
+      inset-inline-start: 16px;
+      z-index: 100;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #090A0D;
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: var(--shadow);
+    }
+    .skip-link:focus {
+      inset-block-start: 12px;
+    }
+
+    /* Purely decorative scroll progress indicator (progressive enhancement, no fallback needed) */
+    #scrollProgress {
+      display: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      @supports (animation-timeline: scroll()) {
+        @keyframes grow-progress {
+          from { transform: scaleX(0); }
+          to { transform: scaleX(1); }
+        }
+        #scrollProgress {
+          display: block;
+          position: fixed;
+          inset-inline: 0;
+          inset-block-start: 0;
+          block-size: 2.5px;
+          z-index: 60;
+          pointer-events: none;
+          background: linear-gradient(90deg, var(--accent), var(--info));
+          transform-origin: 0 50%;
+          animation: grow-progress auto linear;
+          animation-timeline: scroll();
+        }
+      }
     }
 
     /* Non-color icon branching synced with <meta name="color-scheme"> */
@@ -103,7 +193,8 @@
       top: 0;
       z-index: 40;
       background: var(--nav-bg);
-      backdrop-filter: blur(16px);
+      backdrop-filter: blur(18px) saturate(140%);
+      -webkit-backdrop-filter: blur(18px) saturate(140%);
       border-bottom: 1px solid var(--border);
     }
     .nav-inner {
@@ -111,15 +202,17 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 14px;
     }
     .brand {
       display: inline-flex;
       align-items: center;
       gap: 10px;
+      font-family: var(--font-display);
       font-weight: 800;
       font-size: 17px;
       letter-spacing: -0.02em;
+      white-space: nowrap;
     }
     .brand-mark {
       width: 34px;
@@ -129,8 +222,6 @@
       color: #090A0D;
       display: grid;
       place-items: center;
-      font-size: 17px;
-      font-weight: 900;
       box-shadow: 0 6px 18px rgba(232, 168, 73, 0.34);
     }
     .brand-ver {
@@ -145,21 +236,83 @@
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 22px;
-      font-size: 14px;
+      gap: 20px;
+      font-size: 13.5px;
       font-weight: 600;
       color: var(--text-2);
     }
+    .nav-links a {
+      white-space: nowrap;
+      transition: color 0.16s;
+    }
     .nav-links a:hover { color: var(--text-1); }
+
+    .nav-mobile-strip {
+      display: none;
+      border-top: 1px solid var(--border);
+      overflow-x: auto;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .nav-mobile-strip::-webkit-scrollbar { display: none; }
+    .nav-mobile-strip .container {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      height: 40px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-2);
+    }
+    .nav-mobile-strip a { white-space: nowrap; }
+    .nav-mobile-strip a:hover { color: var(--text-1); }
+
     .nav-actions {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
+      flex-shrink: 0;
     }
+
+    /* Segmented Language Switcher */
+    .lang-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--inner);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+    .lang-switch button {
+      border: 0;
+      background: transparent;
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1;
+      padding: 7px 9px;
+      min-block-size: 28px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+      white-space: nowrap;
+    }
+    .lang-switch button:hover:not([aria-pressed="true"]) {
+      color: var(--text-1);
+    }
+    .lang-switch button[aria-pressed="true"] {
+      background: var(--card);
+      color: var(--text-1);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+    }
+
     .icon-btn {
-      width: 38px;
-      height: 38px;
-      border-radius: 11px;
+      min-inline-size: 36px;
+      min-block-size: 36px;
+      padding: 0 8px;
+      border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--card);
       color: var(--text-1);
@@ -167,41 +320,41 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      font-size: 16px;
-      transition: border-color 0.2s, transform 0.15s;
+      transition: border-color 0.18s, transform 0.15s, background-color 0.18s;
     }
-    .icon-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .icon-btn:hover { border-color: var(--accent); background: var(--card-hover); transform: translateY(-1px); }
 
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 8px;
-      padding: 10px 18px;
+      padding: 11px 18px;
       border-radius: 12px;
       font-size: 14px;
       font-weight: 700;
       border: 1px solid transparent;
       cursor: pointer;
-      transition: transform 0.16s, box-shadow 0.2s, border-color 0.2s;
+      white-space: nowrap;
+      transition: transform 0.16s, box-shadow 0.2s, border-color 0.2s, background-color 0.2s;
     }
     .btn-primary {
       background: linear-gradient(135deg, #E8A849, #C97E1B);
       color: #090A0D;
-      box-shadow: 0 10px 26px rgba(232, 168, 73, 0.30);
+      box-shadow: 0 10px 26px rgba(232, 168, 73, 0.28);
     }
-    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 14px 32px rgba(232, 168, 73, 0.44); }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 14px 32px rgba(232, 168, 73, 0.42); }
     .btn-secondary {
       background: var(--card);
       color: var(--text-1);
       border-color: var(--border);
     }
-    .btn-secondary:hover { border-color: var(--accent); transform: translateY(-1px); }
-    .btn-sm { padding: 8px 14px; font-size: 13px; border-radius: 10px; }
+    .btn-secondary:hover { border-color: var(--accent); background: var(--card-hover); transform: translateY(-1px); }
+    .btn-sm { padding: 8px 13px; font-size: 13px; border-radius: 10px; min-block-size: 36px; }
 
     /* Hero */
     .hero {
-      padding: 64px 0 40px;
+      padding: 58px 0 36px;
       text-align: center;
     }
     .hero-eyebrow {
@@ -209,7 +362,7 @@
       flex-wrap: wrap;
       justify-content: center;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
       max-width: 100%;
       padding: 6px 14px;
       border-radius: 999px;
@@ -218,25 +371,38 @@
       color: var(--accent);
       font-size: 12px;
       font-weight: 700;
-      margin-bottom: 20px;
+      margin-bottom: 22px;
+    }
+    .eyebrow-dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0.65;
     }
     .hero h1 {
       margin: 0 auto;
-      max-width: 860px;
-      font-size: clamp(32px, 5vw, 56px);
+      max-width: 900px;
+      font-family: var(--font-display);
+      font-size: clamp(32px, 5.2vw, 58px);
       font-weight: 900;
-      line-height: 1.14;
-      letter-spacing: -0.03em;
+      line-height: 1.1;
+      letter-spacing: -0.035em;
+    }
+    :root[data-lang="zh"] .hero h1 {
+      line-height: 1.18;
+      letter-spacing: -0.02em;
     }
     .hero-gradient {
-      background: linear-gradient(135deg, var(--accent) 12%, var(--info) 95%);
+      background: linear-gradient(135deg, var(--accent) 10%, var(--info) 95%);
       -webkit-background-clip: text;
+      background-clip: text;
       -webkit-text-fill-color: transparent;
     }
     .hero-sub {
       margin: 18px auto 0;
-      max-width: 740px;
-      font-size: clamp(15px, 1.8vw, 18px);
+      max-width: 720px;
+      font-size: clamp(15.5px, 1.8vw, 18.5px);
       color: var(--text-2);
     }
     .hero-cta {
@@ -248,7 +414,7 @@
     }
     .metrics-strip {
       margin: 34px auto 0;
-      max-width: 880px;
+      max-width: 900px;
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 12px;
@@ -257,53 +423,102 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      padding: 14px 12px;
+      padding: 15px 12px;
+      transition: border-color 0.2s, transform 0.18s;
+    }
+    .metric-card:hover {
+      border-color: var(--border-strong);
+      transform: translateY(-2px);
     }
     .metric-val {
+      font-family: var(--font-display);
       font-size: 22px;
       font-weight: 800;
       color: var(--text-1);
       letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
     }
     .metric-label {
       font-size: 12px;
       color: var(--text-3);
-      margin-top: 2px;
+      margin-top: 3px;
     }
+
+    /* Subtle 35mm film-frame housing for the hero banner */
     .hero-visual {
       margin-top: 38px;
       border-radius: 22px;
       overflow: hidden;
-      border: 1px solid var(--border);
-      box-shadow: var(--shadow);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-hover);
       background: #07080B;
+      padding: 12px 0;
+      position: relative;
+    }
+    .hero-visual::before,
+    .hero-visual::after {
+      content: "";
+      display: block;
+      height: 6px;
+      margin-inline: 14px;
+      opacity: 0.42;
+      background-image: repeating-linear-gradient(
+        to right,
+        rgba(232, 168, 73, 0.55) 0 12px,
+        transparent 12px 26px
+      );
+      border-radius: 2px;
+    }
+    .hero-visual::before { margin-bottom: 10px; }
+    .hero-visual::after { margin-top: 10px; }
+    .hero-visual img {
+      width: 100%;
+      border-block: 1px solid rgba(255, 255, 255, 0.06);
     }
 
     /* Sections */
-    section { padding: 64px 0; }
+    section {
+      padding: 68px 0;
+    }
+    section[id] {
+      scroll-margin-top: 84px;
+    }
+
+    /* Deferred rendering for strictly below-the-fold sections (paired with contain-intrinsic-size) */
+    .deferred-section {
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 700px;
+    }
+    #screenshots.deferred-section { contain-intrinsic-size: auto none auto 1120px; }
+    #architecture.deferred-section { contain-intrinsic-size: auto none auto 740px; }
+    #performance.deferred-section { contain-intrinsic-size: auto none auto 620px; }
+    #quickstart.deferred-section { contain-intrinsic-size: auto none auto 560px; }
+    #sponsor.deferred-section { contain-intrinsic-size: auto none auto 360px; }
+
     .sec-head {
       max-width: 720px;
-      margin: 0 auto 36px;
+      margin: 0 auto 38px;
       text-align: center;
     }
     .sec-tag {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 800;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.1em;
       text-transform: uppercase;
       color: var(--accent);
       margin-bottom: 8px;
     }
     .sec-head h2 {
       margin: 0;
+      font-family: var(--font-display);
       font-size: clamp(24px, 3.2vw, 36px);
       font-weight: 800;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.025em;
     }
     .sec-head p {
       margin: 10px 0 0;
       color: var(--text-2);
-      font-size: 15px;
+      font-size: 15.5px;
     }
 
     /* Bento Features */
@@ -316,26 +531,46 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
-      padding: 22px;
+      padding: 24px;
       display: flex;
       flex-direction: column;
       gap: 10px;
       box-shadow: var(--shadow);
+      position: relative;
+      transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s, background-color 0.2s;
     }
+    .feature-card::before {
+      content: "";
+      position: absolute;
+      inset-inline: 22px;
+      inset-block-start: -1px;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      opacity: 0;
+      transition: opacity 0.25s;
+    }
+    .feature-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--accent-border);
+      background: var(--card-hover);
+      box-shadow: var(--shadow-hover);
+    }
+    .feature-card:hover::before { opacity: 0.9; }
     .feature-icon {
       width: 42px;
       height: 42px;
       border-radius: 12px;
       background: var(--accent-soft);
       border: 1px solid var(--accent-border);
+      color: var(--accent);
       display: grid;
       place-items: center;
-      font-size: 20px;
     }
     .feature-card h3 {
-      margin: 2px 0 0;
+      margin: 4px 0 0;
       font-size: 17px;
       font-weight: 800;
+      letter-spacing: -0.01em;
     }
     .feature-card p {
       margin: 0;
@@ -344,7 +579,7 @@
     }
     .chip-row {
       margin-top: auto;
-      padding-top: 6px;
+      padding-top: 10px;
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
@@ -373,14 +608,17 @@
       text-align: left;
       box-shadow: var(--shadow);
       cursor: pointer;
-      transition: transform 0.2s, border-color 0.2s;
+      transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
       width: 100%;
       color: inherit;
       font: inherit;
+      display: flex;
+      flex-direction: column;
     }
     .shot-card:hover {
       transform: translateY(-4px);
       border-color: var(--accent);
+      box-shadow: var(--shadow-hover);
     }
     .shot-frame {
       border-radius: 14px;
@@ -389,11 +627,40 @@
       background: #090A0D;
       aspect-ratio: 16 / 10;
       margin-bottom: 14px;
+      position: relative;
+      width: 100%;
     }
     .shot-frame img {
       width: 100%;
       height: 100%;
       object-fit: cover;
+      transition: transform 0.35s ease;
+    }
+    .shot-card:hover .shot-frame img {
+      transform: scale(1.018);
+    }
+    .shot-zoom-badge {
+      position: absolute;
+      inset-block-end: 10px;
+      inset-inline-end: 10px;
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: rgba(9, 10, 13, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #F4F5F7;
+      display: grid;
+      place-items: center;
+      opacity: 0;
+      transition: opacity 0.2s;
+      backdrop-filter: blur(8px);
+    }
+    .shot-card:hover .shot-zoom-badge,
+    .shot-card:focus-visible .shot-zoom-badge {
+      opacity: 1;
+    }
+    @media (hover: none) {
+      .shot-zoom-badge { opacity: 0.9; }
     }
     .shot-title {
       font-size: 15.5px;
@@ -404,6 +671,13 @@
       font-size: 13px;
       color: var(--text-2);
     }
+    .shots-note {
+      margin: 20px auto 0;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-3);
+      max-width: 680px;
+    }
 
     /* Architecture Layer Diagram */
     .arch-wrap {
@@ -413,7 +687,7 @@
       padding: 26px;
       box-shadow: var(--shadow);
       display: grid;
-      gap: 14px;
+      gap: 8px;
     }
     .arch-layer {
       background: var(--inner);
@@ -422,32 +696,45 @@
       padding: 16px 18px;
     }
     .arch-layer-title {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 800;
-      letter-spacing: 0.04em;
+      letter-spacing: 0.05em;
       color: var(--accent);
-      margin-bottom: 10px;
+      margin-bottom: 11px;
       text-transform: uppercase;
     }
     .arch-nodes {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
       gap: 10px;
     }
     .arch-node {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 11px;
-      padding: 11px 13px;
+      padding: 12px 14px;
     }
     .arch-node strong {
       display: block;
-      font-size: 13px;
-      margin-bottom: 3px;
+      font-size: 13.5px;
+      margin-bottom: 4px;
     }
     .arch-node span {
       font-size: 12px;
       color: var(--text-2);
+      display: block;
+      line-height: 1.5;
+    }
+    .arch-connector {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 2px 0;
+      color: var(--text-3);
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
     }
 
     /* Performance Table */
@@ -470,19 +757,24 @@
       border-bottom: 1px solid var(--border);
     }
     th {
-      font-size: 12px;
+      font-size: 11.5px;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.06em;
       color: var(--text-3);
       background: var(--inner);
+    }
+    tbody tr:hover {
+      background: light-dark(rgba(24, 25, 30, 0.02), rgba(255, 255, 255, 0.02));
     }
     tr:last-child td { border-bottom: none; }
     .badge-ok {
       display: inline-block;
-      padding: 3px 9px;
+      padding: 3px 10px;
       border-radius: 8px;
       font-size: 12px;
       font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
       background: light-dark(rgba(21, 128, 61, 0.12), rgba(57, 197, 115, 0.16));
       color: var(--synced);
     }
@@ -501,52 +793,242 @@
       box-shadow: var(--shadow);
       min-width: 0;
     }
-    .code-panel h3 { margin: 0 0 10px; font-size: 17px; }
-    pre {
-      margin: 12px 0 0;
-      padding: 14px 16px;
-      border-radius: 12px;
-      background: #0D1017;
-      color: #E2E8F0;
+    .code-panel h3 {
+      margin: 0 0 12px;
+      font-size: 17px;
+      font-weight: 800;
+    }
+    .terminal-box {
+      border-radius: 14px;
+      overflow: hidden;
       border: 1px solid #262C3B;
+      background: #0B0E14;
+    }
+    .terminal-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      background: #121621;
+      border-bottom: 1px solid #222838;
+      color: #8E96AA;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .terminal-dots {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .terminal-dots i {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: block;
+    }
+    .terminal-dots i:nth-child(1) { background: #FF5F56; }
+    .terminal-dots i:nth-child(2) { background: #FFBD2E; }
+    .terminal-dots i:nth-child(3) { background: #27C93F; }
+
+    pre {
+      margin: 0;
+      padding: 15px 16px;
+      background: #0B0E14;
+      color: #E2E8F0;
       overflow-x: auto;
       font-size: 13px;
-      line-height: 1.65;
+      line-height: 1.68;
     }
+    .code-comment { color: #7C879E; }
+
+    /* Copy Button with external role="status" live region bubble */
+    .copy {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex: none;
+    }
+    .copy-button {
+      min-inline-size: 30px;
+      min-block-size: 30px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid #2D3448;
+      background: rgba(26, 31, 44, 0.92);
+      color: #CBD5E1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: border-color 0.16s, color 0.16s, background-color 0.16s;
+    }
+    .copy-button:hover {
+      border-color: #E8A849;
+      color: #F8FAFC;
+    }
+    .copy-button .icon-check { display: none; }
+    .copy-button[data-copied] {
+      border-color: #39C573;
+      color: #39C573;
+    }
+    .copy-button[data-copied] .icon-copy { display: none; }
+    .copy-button[data-copied] .icon-check { display: block; }
+    .copy-button[data-failed] {
+      border-color: var(--danger);
+      color: var(--danger);
+    }
+    .copy-tip {
+      position: absolute;
+      inset-inline-end: calc(100% + 8px);
+      inset-block-start: 50%;
+      transform: translateY(-50%) translateX(4px);
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      background: #1B2130;
+      border: 1px solid #303950;
+      color: #F4F5F7;
+      transition: opacity 0.16s, transform 0.16s;
+    }
+    .copy-button[data-copied] + .copy-tip {
+      opacity: 1;
+      transform: translateY(-50%) translateX(0);
+      border-color: rgba(57, 197, 115, 0.5);
+      color: #6EE7A0;
+    }
+    .copy-button[data-failed] + .copy-tip {
+      opacity: 1;
+      transform: translateY(-50%) translateX(0);
+      border-color: rgba(248, 113, 113, 0.5);
+      color: #FCA5A5;
+    }
+
+    .copyable-inline {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px 6px 12px;
+      border-radius: 10px;
+      background: #0B0E14;
+      border: 1px solid #262C3B;
+    }
+    .copyable-inline pre {
+      padding: 0;
+      font-size: 12px;
+      line-height: 1.5;
+      flex: 1;
+      min-width: 0;
+    }
+
     .step-list {
       margin: 12px 0 0;
       padding-left: 18px;
       color: var(--text-2);
       font-size: 14px;
       display: grid;
-      gap: 8px;
+      gap: 11px;
     }
 
     /* Sponsor Card */
     .sponsor-box {
-      background: var(--card);
+      background:
+        radial-gradient(ellipse 60% 80% at 50% 0%, var(--accent-soft), transparent 72%),
+        var(--card);
       border: 1px solid var(--accent-border);
       border-radius: 24px;
-      padding: 34px 28px;
+      padding: 38px 28px;
       text-align: center;
       box-shadow: var(--shadow);
     }
+    .sponsor-box h2 {
+      margin: 0 0 10px;
+      font-family: var(--font-display);
+      font-size: clamp(22px, 3vw, 32px);
+      font-weight: 800;
+    }
+    .sponsor-box p {
+      margin: 0 auto 24px;
+      max-width: 640px;
+      color: var(--text-2);
+      font-size: 15px;
+    }
+    .sponsor-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 12px;
+    }
 
-    /* Native Light-Dismiss Lightbox Dialog */
+    /* Native Light-Dismiss Lightbox Dialog with top-layer entry/exit animation */
     dialog#shotDialog {
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-strong);
       border-radius: 22px;
       background: var(--card);
       color: var(--text-1);
       padding: 18px;
-      max-width: min(94vw, 1080px);
+      max-width: min(94vw, 1100px);
       width: 100%;
       box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+      opacity: 0;
+      transition-property: opacity, transform, display, overlay;
+      transition-duration: 0.24s;
+      transition-timing-function: ease-out;
+      transition-behavior: allow-discrete;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      dialog#shotDialog {
+        transform: scale(0.96) translateY(6px);
+      }
     }
     dialog#shotDialog::backdrop {
-      background: rgba(5, 6, 10, 0.76);
-      backdrop-filter: blur(6px);
+      background-color: rgba(5, 6, 10, 0);
+      backdrop-filter: blur(0px);
+      transition-property: background-color, backdrop-filter, display, overlay;
+      transition-duration: 0.24s;
+      transition-timing-function: ease-out;
+      transition-behavior: allow-discrete;
     }
+    dialog#shotDialog[open]:where(:not([data-closing])) {
+      opacity: 1;
+
+      @starting-style {
+        opacity: 0;
+      }
+
+      @media (prefers-reduced-motion: no-preference) {
+        transform: scale(1) translateY(0);
+
+        @starting-style {
+          transform: scale(0.96) translateY(6px);
+        }
+      }
+
+      &::backdrop {
+        background-color: rgba(5, 6, 10, 0.78);
+        backdrop-filter: blur(6px);
+
+        @starting-style {
+          background-color: rgba(5, 6, 10, 0);
+          backdrop-filter: blur(0px);
+        }
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      dialog#shotDialog,
+      dialog#shotDialog::backdrop {
+        transition-duration: 0.1s;
+      }
+      .copy-tip {
+        transform: translateY(-50%);
+      }
+    }
+
     .dialog-head {
       display: flex;
       align-items: center;
@@ -554,24 +1036,54 @@
       gap: 12px;
       margin-bottom: 12px;
     }
-    .dialog-head h3 { margin: 0; font-size: 16px; }
+    .dialog-head-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .dialog-counter {
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      padding: 3px 8px;
+      border-radius: 7px;
+      background: var(--inner);
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      flex-shrink: 0;
+    }
+    .dialog-head h3 {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 800;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dialog-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
     .dialog-img-wrap {
       border-radius: 14px;
       overflow: hidden;
       border: 1px solid var(--border);
       background: #090A0D;
-      max-height: 76vh;
+      max-height: 74vh;
       display: flex;
       justify-content: center;
     }
     .dialog-img-wrap img {
-      max-height: 76vh;
+      max-height: 74vh;
       width: auto;
       object-fit: contain;
     }
     .dialog-caption {
-      margin: 10px 0 0;
-      font-size: 13px;
+      margin: 12px 0 0;
+      font-size: 13.5px;
       color: var(--text-2);
       text-align: center;
     }
@@ -579,7 +1091,7 @@
     /* Footer */
     footer {
       border-top: 1px solid var(--border);
-      padding: 38px 0 48px;
+      padding: 36px 0 48px;
       color: var(--text-3);
       font-size: 13px;
     }
@@ -588,7 +1100,10 @@
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 14px;
+      gap: 16px;
+    }
+    .footer-note {
+      max-width: 620px;
     }
     .footer-links {
       display: flex;
@@ -597,103 +1112,173 @@
     }
     .footer-links a:hover { color: var(--text-1); }
 
-    @media (max-width: 960px) {
+    @media (max-width: 980px) {
       .nav-links { display: none; }
+      .nav-mobile-strip { display: block; }
+      section[id] { scroll-margin-top: 120px; }
       .bento-grid { grid-template-columns: repeat(2, 1fr); }
       .metrics-strip { grid-template-columns: repeat(2, 1fr); }
       .split-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 680px) {
       .bento-grid, .shots-grid { grid-template-columns: 1fr; }
+      .hero { padding-top: 42px; }
+      .hero-eyebrow { font-size: 11.5px; gap: 4px 8px; padding: 8px 14px; }
+      .hero-eyebrow .eyebrow-dot-mid { flex-basis: 100%; height: 0; background: transparent; }
+      .nav-cta-text { display: none; }
+      .nav-github-btn { display: none; }
+      .brand-ver { display: none; }
+      .dialog-head h3 { font-size: 14px; }
+      .arch-wrap { padding: 18px; }
     }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content" data-i18n="skip">Skip to main content</a>
+  <div id="scrollProgress"></div>
+
   <header class="navbar">
     <div class="container nav-inner">
       <a class="brand" href="#">
-        <span class="brand-mark">Z</span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M4 5h16v3.2L10.2 15.8H20V19H4v-3.2L13.8 8.2H4V5z"/>
+          </svg>
+        </span>
         <span>ZReel</span>
         <span class="brand-ver">v1.6</span>
       </a>
-      <nav class="nav-links" aria-label="主导航">
-        <a href="#features">核心特性</a>
-        <a href="#screenshots">界面预览</a>
-        <a href="#architecture">系统架构</a>
-        <a href="#performance">工程指标</a>
-        <a href="#quickstart">构建与配置</a>
-        <a href="#sponsor">赞助支持</a>
+
+      <nav class="nav-links" aria-label="Primary navigation" data-i18n-aria="nav.aria">
+        <a href="#features" data-i18n="nav.features">Features</a>
+        <a href="#screenshots" data-i18n="nav.screenshots">Preview</a>
+        <a href="#architecture" data-i18n="nav.architecture">Architecture</a>
+        <a href="#performance" data-i18n="nav.performance">Benchmarks</a>
+        <a href="#quickstart" data-i18n="nav.quickstart">Quick Start</a>
+        <a href="#sponsor" data-i18n="nav.sponsor">Sponsor</a>
       </nav>
+
       <div class="nav-actions">
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="切换明暗主题">
-          <span class="theme-icon-to-light" aria-hidden="true">☀️</span>
-          <span class="theme-icon-to-dark" aria-hidden="true">🌙</span>
-          <span class="theme-icon-to-light sr-only">切换到浅色模式</span>
-          <span class="theme-icon-to-dark sr-only">切换到深色模式</span>
+        <div class="lang-switch" role="group" aria-label="Language" data-i18n-aria="lang.aria">
+          <button type="button" data-set-lang="en" lang="en" aria-pressed="true">EN</button>
+          <button type="button" data-set-lang="zh" lang="zh-CN" aria-pressed="false">中文</button>
+        </div>
+
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle color theme" data-i18n-aria="theme.aria">
+          <span class="theme-icon-to-light" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+          </span>
+          <span class="theme-icon-to-dark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+            </svg>
+          </span>
+          <span class="theme-icon-to-light sr-only" data-i18n="theme.toLight">Switch to light mode</span>
+          <span class="theme-icon-to-dark sr-only" data-i18n="theme.toDark">Switch to dark mode</span>
         </button>
-        <a class="btn btn-secondary btn-sm" href="https://github.com/KaelZhang321/ZReel" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#quickstart">下载 / 构建</a>
+
+        <a class="btn btn-secondary btn-sm nav-github-btn" href="https://github.com/KaelZhang321/ZReel" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.06.79 2.14v3.18c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          GitHub
+        </a>
+        <a class="btn btn-primary btn-sm" href="#quickstart">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m7 10 5 5 5-5"/><path d="M12 15V3"/><path d="M4 20h16"/>
+          </svg>
+          <span class="nav-cta-text" data-i18n="nav.build">Build App</span>
+        </a>
       </div>
     </div>
+
+    <nav class="nav-mobile-strip" aria-label="Section navigation" data-i18n-aria="nav.mobileAria">
+      <div class="container">
+        <a href="#features" data-i18n="nav.features">Features</a>
+        <a href="#screenshots" data-i18n="nav.screenshots">Preview</a>
+        <a href="#architecture" data-i18n="nav.architecture">Architecture</a>
+        <a href="#performance" data-i18n="nav.performance">Benchmarks</a>
+        <a href="#quickstart" data-i18n="nav.quickstart">Quick Start</a>
+        <a href="#sponsor" data-i18n="nav.sponsor">Sponsor</a>
+      </div>
+    </nav>
   </header>
 
-  <main>
+  <main id="main-content">
     <section class="hero">
       <div class="container">
         <div class="hero-eyebrow">
-          <span>macOS 14+ 原生 SwiftUI</span>
-          <span>·</span>
+          <span data-i18n="hero.e1">macOS 14+ Native SwiftUI</span>
+          <span class="eyebrow-dot" aria-hidden="true"></span>
           <span>Rust librqbit Sidecar</span>
-          <span>·</span>
-          <span>115 云盘多季同步</span>
-          <span>·</span>
-          <span>MIT 永久开源</span>
+          <span class="eyebrow-dot eyebrow-dot-mid" aria-hidden="true"></span>
+          <span data-i18n="hero.e3">115 Cloud Drive Sync</span>
+          <span class="eyebrow-dot" aria-hidden="true"></span>
+          <span data-i18n="hero.e4">MIT Open Source</span>
         </div>
-        <h1>
-          为影迷打造的<br/>
-          <span class="hero-gradient">暗房胶片私人影院工作站</span>
+
+        <h1 data-i18n-html="hero.title">
+          A Cinema Darkroom<br>
+          <span class="hero-gradient">Personal Theater for macOS</span>
         </h1>
-        <p class="hero-sub">
-          将 35mm 暗房胶片影库、115 网盘多季剧集自动归集、Rust P2P 边下边播、HLS 广告切片剔除代理、零 API Key 豆瓣/IMDb 评分、IPTV 直播与暗房 ZIP/CBZ 漫画阅读融为一体，100% 本地优先。
+
+        <p class="hero-sub" data-i18n="hero.sub">
+          Unify your 35mm film-strip media library, 115 Cloud Drive multi-season TV sync, Rust P2P sequential streaming, HLS ad-stripping proxy, zero-key Douban &amp; IMDb metadata, IPTV EPG, and ZIP/CBZ comic reader in one 100% local-first workspace.
         </p>
+
         <div class="hero-cta">
           <a class="btn btn-primary" href="https://github.com/KaelZhang321/ZReel" target="_blank" rel="noopener noreferrer">
-            ⭐ 前往 GitHub 仓库
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.06.79 2.14v3.18c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+            </svg>
+            <span data-i18n="hero.ctaGithub">Star on GitHub</span>
           </a>
           <a class="btn btn-secondary" href="prototype/zreel-darkroom-prototype.html" target="_blank" rel="noopener noreferrer">
-            🎞 在线体验交互原型
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/>
+            </svg>
+            <span data-i18n="hero.ctaProto">Try Interactive Prototype</span>
           </a>
           <a class="btn btn-secondary" href="#quickstart">
-            🛠 源码构建 .app / .dmg
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>
+            </svg>
+            <span data-i18n="hero.ctaBuild">Build .app / .dmg</span>
           </a>
           <a class="btn btn-secondary" href="https://ifdian.net/a/kaelzhang" target="_blank" rel="noopener noreferrer">
-            ❤️ 爱发电支持作者
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>
+            </svg>
+            <span data-i18n="hero.ctaSponsor">Sponsor on Afdian</span>
           </a>
         </div>
 
         <div class="metrics-strip">
           <div class="metric-card">
-            <div class="metric-val">174 万+</div>
-            <div class="metric-label">IMDb 官方离线评分索引</div>
+            <div class="metric-val" data-i18n="m1.val">1.74M+</div>
+            <div class="metric-label" data-i18n="m1.label">Offline IMDb rating index</div>
           </div>
           <div class="metric-card">
             <div class="metric-val">256 Peers</div>
-            <div class="metric-label">Rust librqbit 顺序边下边播</div>
+            <div class="metric-label" data-i18n="m2.label">Rust librqbit sequential stream</div>
           </div>
           <div class="metric-card">
-            <div class="metric-val">72 文件</div>
+            <div class="metric-val" data-i18n="m3.val">72 Files</div>
             <div class="metric-label">SwiftUI + ZReelCore + Rust</div>
           </div>
           <div class="metric-card">
             <div class="metric-val">51 / 51</div>
-            <div class="metric-label">核心单元测试全通过</div>
+            <div class="metric-label" data-i18n="m4.label">Core unit tests passing</div>
           </div>
         </div>
 
         <div class="hero-visual">
           <img
             src="screenshots/hero-banner.png"
-            alt="ZReel v1.6 暗房胶片私人影院全景预览"
+            alt="ZReel v1.6 cinema darkroom personal theater panoramic preview"
+            data-i18n-alt="hero.imgAlt"
             width="1600"
             height="900"
             fetchpriority="high"
@@ -705,73 +1290,97 @@
     <section id="features">
       <div class="container">
         <div class="sec-head">
-          <div class="sec-tag">Core Capabilities</div>
-          <h2>六大暗房影院核心引擎</h2>
-          <p>打破传统影库、磁力下载、云盘播放器、直播与漫画阅读割裂的体验，一套原生 macOS 界面全部搞定。</p>
+          <div class="sec-tag" data-i18n="feat.tag">Core Capabilities</div>
+          <h2 data-i18n="feat.title">Six Darkroom Theater Engines</h2>
+          <p data-i18n="feat.sub">Replace fragmented media managers, torrent clients, cloud players, IPTV apps, and comic readers with one cohesive native macOS experience.</p>
         </div>
 
         <div class="bento-grid">
           <article class="feature-card">
-            <div class="feature-icon">🎞️</div>
-            <h3>35mm 暗房胶片影库 × 零 Key 刮削</h3>
-            <p>全幅 35mm 胶片导览带、网格与年份时间线三视图，1:N 聚合本地硬盘、115 云端与磁力多片源。无需 API Key 即可联动豆瓣 + IMDb + 174 万条离线评分库补全海报、演职员与三元评分票根。</p>
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f1.title">35mm Film-Strip Library &amp; Zero-Key Scraping</h3>
+            <p data-i18n="f1.desc">Switch between a 35mm light-table strip, poster grid, and year timeline. Aggregate local drives, 115 Cloud files, and magnets 1:N, enriched automatically via Douban, IMDb, and a 1.74M offline ratings index—no API key required.</p>
             <div class="chip-row">
               <span class="chip">SQLite FTS5</span>
-              <span class="chip">智能动态片单</span>
-              <span class="chip">反查导演/主演</span>
+              <span class="chip" data-i18n="f1.c2">Smart Playlists</span>
+              <span class="chip" data-i18n="f1.c3">Cast &amp; Director Lookup</span>
             </div>
           </article>
 
           <article class="feature-card">
-            <div class="feature-icon">☁️</div>
-            <h3>115 网盘多季同步 &amp; 文件夹辅助统一</h3>
-            <p>递归扫描 115 目录，按体积与时长自动剔除广告/特典/花絮小视频；智能识别 <code>SE01.01</code> / <code>S02E01</code> / <code>第一季第01集</code> 并按 115 剧集目录统一合集，右键即可对照目录路径一键改名重匹配。</p>
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f2.title">115 Cloud Drive Sync &amp; Folder-Assisted Unify</h3>
+            <p data-i18n-html="f2.desc">Recursively scans 115 directories and filters out ads, promos, and extras by size and duration. Parses <code>SE01.01</code>, <code>S02E01</code>, and Chinese episode naming, unifying multi-season shows with one-click folder-assisted rematch.</p>
             <div class="chip-row">
-              <span class="chip">115 原画秒播</span>
-              <span class="chip">离线磁力推送</span>
-              <span class="chip">分季选集展开</span>
+              <span class="chip" data-i18n="f2.c1">Instant Original Stream</span>
+              <span class="chip" data-i18n="f2.c2">Offline Magnet Push</span>
+              <span class="chip" data-i18n="f2.c3">Season Expansion</span>
             </div>
           </article>
 
           <article class="feature-card">
-            <div class="feature-icon">⚡</div>
-            <h3>Rust librqbit P2P 引擎 &amp; 磁力猎手</h3>
-            <p>独立 Rust Sidecar 提供 HTTP 206 Range 边下边播，支持 256 Peers 并发、头尾分片优先调度、裸磁力 DHT/Tracker 双通道探测。内置 WKWebView 浏览器带广告拦截、X 光磁力雷达与豆瓣协同同步。</p>
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f3.title">Rust librqbit P2P Engine &amp; Magnet Hunter</h3>
+            <p data-i18n="f3.desc">An isolated Rust sidecar streams over HTTP 206 Range with up to 256 concurrent peers, head/tail piece prioritization, and DHT + Tracker probing. Built-in WKWebView browser adds ad blocking, X-ray magnet sniffing, and Douban sync.</p>
             <div class="chip-row">
               <span class="chip">HTTP 206 Range</span>
               <span class="chip">BT v1 / v2</span>
-              <span class="chip">边播边转存</span>
+              <span class="chip" data-i18n="f3.c3">Stream &amp; Save</span>
             </div>
           </article>
 
           <article class="feature-card">
-            <div class="feature-icon">🎛️</div>
-            <h3>影院级播放 × FFmpeg Remux × 10 段 EQ</h3>
-            <p>原生硬件解码配合内置 FFmpeg 无损实时 Remux 流畅播放 4K MKV/DTS；内置 10 段 Biquad 参数均衡器、夜间动态压缩、200% 软件增益、音频延迟校准、双语字幕自动挂载、A-B 复读与跳过片头片尾。</p>
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f4.title">Theater Player, FFmpeg Remux &amp; 10-Band EQ</h3>
+            <p data-i18n="f4.desc">Hardware decoding paired with bundled lossless FFmpeg live remuxing plays 4K MKV/DTS smoothly. Includes a 10-band Biquad EQ, night compressor, 200% volume boost, audio delay sync, dual subtitles, A-B loop, and intro/outro skip.</p>
             <div class="chip-row">
               <span class="chip">Audio DSP EQ</span>
               <span class="chip">OpenSubtitles</span>
-              <span class="chip">IINA/mpv 键位</span>
+              <span class="chip" data-i18n="f4.c3">IINA / mpv Keys</span>
             </div>
           </article>
 
           <article class="feature-card">
-            <div class="feature-icon">📡</div>
-            <h3>发现榜单 × HLS 去广告代理 × IPTV EPG</h3>
-            <p>内置豆瓣/Bangumi 热门发现与 Apple CMS 点播聚合；Rust 本地代理实时剥离 HLS <code>#EXT-X-DISCONTINUITY</code> 插播广告并支持离线导出纯净 MP4；支持 M3U 电视直播与 XMLTV 实时节目单。</p>
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f5.title">Discover Charts, HLS Ad Proxy &amp; IPTV EPG</h3>
+            <p data-i18n-html="f5.desc">Browse trending Douban &amp; Bangumi feeds plus Apple CMS VOD sources. A local Rust proxy strips <code>#EXT-X-DISCONTINUITY</code> ad segments in real time and exports clean MP4s, alongside M3U live TV and XMLTV program guides.</p>
             <div class="chip-row">
-              <span class="chip">HLS 广告剔除</span>
-              <span class="chip">离线 MP4 归档</span>
+              <span class="chip" data-i18n="f5.c1">HLS Ad Stripping</span>
+              <span class="chip" data-i18n="f5.c2">Offline MP4 Export</span>
               <span class="chip">XMLTV EPG</span>
             </div>
           </article>
 
           <article class="feature-card">
-            <div class="feature-icon">📖</div>
-            <h3>暗房 ZIP/CBZ 漫画 &amp; 跨设备生态同步</h3>
-            <p>支持批量递归导入 ZIP/CBZ 漫画包，原生零解压内存读图、自然页序排序、单页/双页日漫/条漫滚动阅读；内置 iCloud Drive / WebDAV 快照同步、Kodi/Jellyfin <code>.nfo</code> 导出与 DLNA 投屏。</p>
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="f6.title">ZIP/CBZ Comic Reader &amp; Cross-Device Sync</h3>
+            <p data-i18n-html="f6.desc">Recursively import ZIP/CBZ archives with zero-extract in-memory rendering, natural page sorting, and single/spread manga or vertical webtoon modes. Sync snapshots via iCloud Drive or WebDAV, export Kodi <code>.nfo</code>, and cast over DLNA.</p>
             <div class="chip-row">
-              <span class="chip">ZIP / CBZ 阅读</span>
+              <span class="chip" data-i18n="f6.c1">ZIP / CBZ Reader</span>
               <span class="chip">iCloud / WebDAV</span>
               <span class="chip">DLNA &amp; .nfo</span>
             </div>
@@ -780,172 +1389,216 @@
       </div>
     </section>
 
-    <section id="screenshots">
+    <section id="screenshots" class="deferred-section">
       <div class="container">
         <div class="sec-head">
-          <div class="sec-tag">Interface Preview</div>
-          <h2>暗房胶片界面预览</h2>
-          <p>点击任意截图可放大查看高清细节，所有画面均采用脱敏示例数据按 ZReel 原生暗房视觉规范渲染。</p>
+          <div class="sec-tag" data-i18n="shots.tag">Interface Preview</div>
+          <h2 data-i18n="shots.title">Inside the Darkroom</h2>
+          <p data-i18n="shots.sub">Click any preview to open the full-resolution lightbox. Use the arrow buttons or Left/Right keys to browse all six screens.</p>
         </div>
 
         <div class="shots-grid">
-          <button class="shot-card" type="button"
-            data-title="1. 35mm 暗房影库与多源评分墙"
+          <button class="shot-card" type="button" data-index="0"
             data-src="screenshots/01-darkroom-library.png"
-            data-desc="支持 35mm 胶片带 / 海报网格 / 年份时间线三视图，内置智能动态片单与 174 万条 IMDb 离线评分库。">
+            data-title-en="1. 35mm Darkroom Library & Multi-Source Ratings"
+            data-desc-en="Toggle between 35mm film-strip, poster grid, and year timeline views with smart playlists and 1.74M offline IMDb ratings."
+            data-title-zh="1. 35mm 暗房影库与多源评分墙"
+            data-desc-zh="支持 35mm 胶片带 / 海报网格 / 年份时间线三视图，内置智能动态片单与 174 万条 IMDb 离线评分库。">
             <div class="shot-frame">
-              <img src="screenshots/01-darkroom-library.png" alt="35mm 暗房影库与多源评分墙" width="1280" height="800" loading="lazy">
+              <img src="screenshots/01-darkroom-library.png" alt="35mm Darkroom Library and Multi-Source Ratings" data-i18n-alt="s1.alt" width="1280" height="800" loading="lazy">
+              <span class="shot-zoom-badge" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+              </span>
             </div>
-            <div class="shot-title">1. 35mm 暗房影库 &amp; 多源评分墙</div>
-            <div class="shot-desc">胶片灯箱 / 网格 / 时间线切换 · 智能动态片单 · IMDb + 豆瓣双评分</div>
+            <div class="shot-title" data-i18n="s1.title">1. 35mm Darkroom Library &amp; Ratings Wall</div>
+            <div class="shot-desc" data-i18n="s1.desc">Film strip / grid / timeline views · Smart playlists · IMDb + Douban ratings</div>
           </button>
 
-          <button class="shot-card" type="button"
-            data-title="2. 115 云盘多季分集与文件夹辅助改名"
+          <button class="shot-card" type="button" data-index="1"
             data-src="screenshots/02-cloud115-tv-unify.png"
-            data-desc="自动过滤广告/特典小视频，支持 SE01.01 / S02E01 / 第一季第01集 归集与按 115 文件夹路径一键改名纠偏。">
+            data-title-en="2. 115 Cloud Multi-Season Sync & Folder-Assisted Rematch"
+            data-desc-en="Filters ads and short extras automatically, groups SE01.01 / S02E01 / Chinese episode formats, and rematches titles from the 115 folder path."
+            data-title-zh="2. 115 云盘多季分集与文件夹辅助改名"
+            data-desc-zh="自动过滤广告/特典小视频，支持 SE01.01 / S02E01 / 第一季第01集 归集与按 115 文件夹路径一键改名纠偏。">
             <div class="shot-frame">
-              <img src="screenshots/02-cloud115-tv-unify.png" alt="115 云盘多季分集与文件夹辅助改名" width="1280" height="800" loading="lazy">
+              <img src="screenshots/02-cloud115-tv-unify.png" alt="115 Cloud Multi-Season Sync and Folder-Assisted Rematch" data-i18n-alt="s2.alt" width="1280" height="800" loading="lazy">
+              <span class="shot-zoom-badge" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+              </span>
             </div>
-            <div class="shot-title">2. 115 多季分集 &amp; 文件夹辅助纠偏</div>
-            <div class="shot-desc">广告/时长双重过滤 · 分季选集一键展开 · 115 路径参考改名匹配</div>
+            <div class="shot-title" data-i18n="s2.title">2. 115 Multi-Season Sync &amp; Folder Rematch</div>
+            <div class="shot-desc" data-i18n="s2.desc">Size &amp; duration ad filter · Season expansion · Folder-path rename rematch</div>
           </button>
 
-          <button class="shot-card" type="button"
-            data-title="3. 影院剧场、10 段 Audio DSP 与热力进度条"
+          <button class="shot-card" type="button" data-index="2"
             data-src="screenshots/03-theater-player.png"
-            data-desc="FFmpeg 无损 Remux、10 段 Biquad 参数均衡器、夜间动态压缩、双语字幕、A-B 复读与 P2P 缓冲热力条。">
+            data-title-en="3. Theater Player, 10-Band Audio DSP & Buffer Heatmap"
+            data-desc-en="Lossless FFmpeg remuxing, 10-band Biquad parametric EQ, night compression, dual subtitles, A-B loop, and a P2P piece heatmap."
+            data-title-zh="3. 影院剧场、10 段 Audio DSP 与热力进度条"
+            data-desc-zh="FFmpeg 无损 Remux、10 段 Biquad 参数均衡器、夜间动态压缩、双语字幕、A-B 复读与 P2P 缓冲热力条。">
             <div class="shot-frame">
-              <img src="screenshots/03-theater-player.png" alt="影院剧场与 10 段 Audio DSP" width="1280" height="800" loading="lazy">
+              <img src="screenshots/03-theater-player.png" alt="Theater Player and 10-Band Audio DSP" data-i18n-alt="s3.alt" width="1280" height="800" loading="lazy">
+              <span class="shot-zoom-badge" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+              </span>
             </div>
-            <div class="shot-title">3. 影院剧场 &amp; 10 段 Audio DSP</div>
-            <div class="shot-desc">FFmpeg 实时 Remux · 10 段 EQ / 200% 增益 · 双语字幕 &amp; 跳过片头片尾</div>
+            <div class="shot-title" data-i18n="s3.title">3. Theater Player &amp; 10-Band Audio DSP</div>
+            <div class="shot-desc" data-i18n="s3.desc">Live FFmpeg remux · 10-band EQ / 200% gain · Dual subs &amp; intro skip</div>
           </button>
 
-          <button class="shot-card" type="button"
-            data-title="4. X 光磁力猎手浏览器与豆瓣协同同步"
+          <button class="shot-card" type="button" data-index="3"
             data-src="screenshots/04-magnet-browser.png"
-            data-desc="内置轻量浏览器带广告拦截、页面磁力自动嗅探、裸磁力 DHT/Tracker 双通道解析与一键推 115 离线。">
+            data-title-en="4. X-Ray Magnet Hunter Browser & Douban Sync"
+            data-desc-en="Built-in lightweight browser featuring ad blocking, automatic magnet/InfoHash sniffing, DHT + Tracker probing, and one-click 115 offline push."
+            data-title-zh="4. X 光磁力猎手浏览器与豆瓣协同同步"
+            data-desc-zh="内置轻量浏览器带广告拦截、页面磁力自动嗅探、裸磁力 DHT/Tracker 双通道解析与一键推 115 离线。">
             <div class="shot-frame">
-              <img src="screenshots/04-magnet-browser.png" alt="X 光磁力猎手浏览器" width="1280" height="800" loading="lazy">
+              <img src="screenshots/04-magnet-browser.png" alt="X-Ray Magnet Hunter Browser" data-i18n-alt="s4.alt" width="1280" height="800" loading="lazy">
+              <span class="shot-zoom-badge" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+              </span>
             </div>
-            <div class="shot-title">4. 磁力猎手浏览器 &amp; 豆瓣协同同步</div>
-            <div class="shot-desc">广告过滤 · 页面磁力/InfoHash 自动嗅探 · 一键边下边播或推送 115</div>
+            <div class="shot-title" data-i18n="s4.title">4. Magnet Hunter Browser &amp; Douban Sync</div>
+            <div class="shot-desc" data-i18n="s4.desc">Ad blocker · Page magnet / InfoHash radar · Stream instantly or push to 115</div>
           </button>
 
-          <button class="shot-card" type="button"
-            data-title="5. 热门发现、HLS 去广告代理与 IPTV EPG"
+          <button class="shot-card" type="button" data-index="4"
             data-src="screenshots/05-discover-hls-iptv.png"
-            data-desc="聚合豆瓣/Bangumi 热门榜单与 Apple CMS 点播，Rust 代理实时剔除 HLS 广告切片，支持 M3U + XMLTV 直播。">
+            data-title-en="5. Discover Feeds, HLS Ad-Stripping Proxy & IPTV EPG"
+            data-desc-en="Aggregates Douban & Bangumi charts and Apple CMS VOD; local Rust proxy strips HLS ad segments live, plus M3U + XMLTV live TV."
+            data-title-zh="5. 热门发现、HLS 去广告代理与 IPTV EPG"
+            data-desc-zh="聚合豆瓣/Bangumi 热门榜单与 Apple CMS 点播，Rust 代理实时剔除 HLS 广告切片，支持 M3U + XMLTV 直播。">
             <div class="shot-frame">
-              <img src="screenshots/05-discover-hls-iptv.png" alt="热门发现、HLS 去广告代理与 IPTV EPG" width="1280" height="800" loading="lazy">
+              <img src="screenshots/05-discover-hls-iptv.png" alt="Discover Feeds, HLS Ad-Stripping Proxy and IPTV EPG" data-i18n-alt="s5.alt" width="1280" height="800" loading="lazy">
+              <span class="shot-zoom-badge" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+              </span>
             </div>
-            <div class="shot-title">5. 热门发现 × HLS 去广告 × IPTV EPG</div>
-            <div class="shot-desc">豆瓣/Bangumi 发现 · Rust HLS 广告剔除 · M3U 直播与实时节目单</div>
+            <div class="shot-title" data-i18n="s5.title">5. Discover × HLS Ad Proxy × IPTV EPG</div>
+            <div class="shot-desc" data-i18n="s5.desc">Douban &amp; Bangumi charts · Rust HLS ad stripping · M3U live TV &amp; EPG</div>
           </button>
 
-          <button class="shot-card" type="button"
-            data-title="6. 暗房 ZIP/CBZ 漫画阅读器与跨设备同步"
+          <button class="shot-card" type="button" data-index="5"
             data-src="screenshots/06-comics-sync-offline.png"
-            data-desc="零解压直读 ZIP/CBZ 漫画支持双页日漫与条漫模式，配合 iCloud/WebDAV 快照、Kodi .nfo 导出与 DLNA 投屏。">
+            data-title-en="6. Darkroom ZIP/CBZ Comic Reader & Cross-Device Sync"
+            data-desc-en="Zero-extract ZIP/CBZ comic viewing in manga spread or webtoon modes, paired with iCloud/WebDAV snapshots, Kodi .nfo export, and DLNA casting."
+            data-title-zh="6. 暗房 ZIP/CBZ 漫画阅读器与跨设备同步"
+            data-desc-zh="零解压直读 ZIP/CBZ 漫画支持双页日漫与条漫模式，配合 iCloud/WebDAV 快照、Kodi .nfo 导出与 DLNA 投屏。">
             <div class="shot-frame">
-              <img src="screenshots/06-comics-sync-offline.png" alt="暗房漫画阅读器与跨设备同步" width="1280" height="800" loading="lazy">
+              <img src="screenshots/06-comics-sync-offline.png" alt="Darkroom ZIP/CBZ Comic Reader and Cross-Device Sync" data-i18n-alt="s6.alt" width="1280" height="800" loading="lazy">
+              <span class="shot-zoom-badge" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+              </span>
             </div>
-            <div class="shot-title">6. 暗房 ZIP/CBZ 漫画 &amp; 跨设备同步</div>
-            <div class="shot-desc">零解压直读漫画 · iCloud / WebDAV 同步 · Kodi .nfo 导出与 DLNA 投屏</div>
+            <div class="shot-title" data-i18n="s6.title">6. ZIP/CBZ Comics &amp; Cross-Device Sync</div>
+            <div class="shot-desc" data-i18n="s6.desc">Zero-extract reading · iCloud / WebDAV sync · Kodi .nfo &amp; DLNA casting</div>
           </button>
         </div>
+
+        <p class="shots-note" data-i18n="shots.note">
+          All previews are rendered with sanitized sample data following ZReel's native macOS darkroom design system (the in-app showcase UI currently displays Chinese labels).
+        </p>
       </div>
     </section>
 
-    <section id="architecture">
+    <section id="architecture" class="deferred-section">
       <div class="container">
         <div class="sec-head">
-          <div class="sec-tag">System Architecture</div>
-          <h2>SwiftUI 原生前端 × Rust 流媒体 Sidecar 架构</h2>
-          <p>所有片库元数据与观影进度均存于本地 SQLite（FTS5 全文检索），敏感 Cookie/API Key 仅存于 macOS Keychain。</p>
+          <div class="sec-tag" data-i18n="arch.tag">System Architecture</div>
+          <h2 data-i18n="arch.title">Native SwiftUI Frontend × Rust Streaming Sidecar</h2>
+          <p data-i18n="arch.sub">All library metadata and playback progress stay in local SQLite (FTS5). Sensitive cookies and optional API keys never leave macOS Keychain.</p>
         </div>
 
         <div class="arch-wrap">
           <div class="arch-layer">
-            <div class="arch-layer-title">表现层 · ZReelApp（27 个 SwiftUI / AppKit 原生视图与状态模块）</div>
+            <div class="arch-layer-title" data-i18n="a1.head">Presentation Layer · ZReelApp (27 SwiftUI / AppKit views &amp; state modules)</div>
             <div class="arch-nodes">
-              <div class="arch-node"><strong>放映室 &amp; 35mm 胶片带</strong><span>Light Table / Grid / Timeline 三视图、动态环境光、片名改名纠偏弹窗</span></div>
-              <div class="arch-node"><strong>影院剧场 &amp; 悬浮微窗</strong><span>AVPlayer/KSPlayer 抽象层、10 段 EQ 控制台、分季切集与跳片头</span></div>
-              <div class="arch-node"><strong>磁力猎手 / 发现 / IPTV</strong><span>WKWebView 广告过滤与嗅探雷达、豆瓣/Bangumi 发现、M3U + EPG</span></div>
-              <div class="arch-node"><strong>暗房漫画阅读器</strong><span>ZIP / CBZ 批量递归导入、单页/双页/条漫模式与页码断点记忆</span></div>
+              <div class="arch-node"><strong data-i18n="a1.n1t">Screening Room &amp; 35mm Strip</strong><span data-i18n="a1.n1d">Light Table / Grid / Timeline views, ambient lighting, folder-assisted rematch sheet</span></div>
+              <div class="arch-node"><strong data-i18n="a1.n2t">Theater &amp; Mini-Player</strong><span data-i18n="a1.n2d">AVPlayer / KSPlayer abstraction, 10-band EQ console, season switcher &amp; intro skip</span></div>
+              <div class="arch-node"><strong data-i18n="a1.n3t">Magnet Hunter / Discover / IPTV</strong><span data-i18n="a1.n3d">WKWebView ad blocker &amp; sniffing radar, Douban / Bangumi discovery, M3U + EPG</span></div>
+              <div class="arch-node"><strong data-i18n="a1.n4t">Darkroom Comic Reader</strong><span data-i18n="a1.n4d">Recursive ZIP / CBZ import, single / spread / webtoon modes &amp; page resume</span></div>
             </div>
           </div>
 
-          <div class="arch-layer">
-            <div class="arch-layer-title">核心业务层 · ZReelCore（36 个无第三方强依赖 Swift 模块）</div>
-            <div class="arch-nodes">
-              <div class="arch-node"><strong>智能片名与剧集引擎</strong><span>MediaFilenameParser + EpisodeOrderingService（SE01.01 / SxxExx / 中式集号）</span></div>
-              <div class="arch-node"><strong>零 Key 多源元数据</strong><span>DoubanSyncService + IMDbLookupService + 174万离线库 + 可选 TMDB/OMDb</span></div>
-              <div class="arch-node"><strong>115 云盘与本地目录</strong><span>Cloud115Service 递归扫描、时长/广告过滤、文件夹统一、FSEvents 监听</span></div>
-              <div class="arch-node"><strong>Audio DSP &amp; 生态互通</strong><span>10 段 Biquad EQ、FFmpegRemuxStreamBridge、DLNA 投屏、iCloud/WebDAV/.nfo</span></div>
-            </div>
+          <div class="arch-connector" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+            <span data-i18n="arch.c1">Swift Concurrency · Async/Await · Zero Third-Party Swift Packages</span>
           </div>
 
           <div class="arch-layer">
-            <div class="arch-layer-title">流媒体引擎层 · zreel-engine（9 个 Rust 源文件 · 本地 127.0.0.1 Bearer Token 隔离）</div>
+            <div class="arch-layer-title" data-i18n="a2.head">Core Domain Layer · ZReelCore (36 zero-dependency Swift modules)</div>
             <div class="arch-nodes">
-              <div class="arch-node"><strong>librqbit P2P 流式引擎</strong><span>TCP+uTP 监听、256 Peers、头尾优先调度、HTTP 206 Range 边下边播</span></div>
-              <div class="arch-node"><strong>HLS 广告切片剔除代理</strong><span>实时重写 m3u8 剥离插播广告分片、离线 MP4 无损归档</span></div>
-              <div class="arch-node"><strong>SQLite WAL + FTS5 / Keychain</strong><span>本地零中心服务器持久化、SHA-256 海报磁盘 LRU 缓存与主色提取</span></div>
+              <div class="arch-node"><strong data-i18n="a2.n1t">Filename &amp; Episode Engine</strong><span data-i18n="a2.n1d">MediaFilenameParser + EpisodeOrderingService (SE01.01 / SxxExx / CJK numbering)</span></div>
+              <div class="arch-node"><strong data-i18n="a2.n2t">Zero-Key Metadata Pipeline</strong><span data-i18n="a2.n2d">DoubanSyncService + IMDbLookupService + 1.74M offline DB + optional TMDB / OMDb</span></div>
+              <div class="arch-node"><strong data-i18n="a2.n3t">115 Cloud &amp; Local Scanner</strong><span data-i18n="a2.n3d">Recursive scan, size/duration ad filtering, folder unification &amp; FSEvents watcher</span></div>
+              <div class="arch-node"><strong data-i18n="a2.n4t">Audio DSP &amp; Ecosystem Sync</strong><span data-i18n="a2.n4d">10-band Biquad EQ, FFmpegRemuxStreamBridge, DLNA casting, iCloud / WebDAV / .nfo</span></div>
+            </div>
+          </div>
+
+          <div class="arch-connector" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+            <span data-i18n="arch.c2">127.0.0.1 Loopback HTTP · Bearer Token Auth · Range 206 Streaming</span>
+          </div>
+
+          <div class="arch-layer">
+            <div class="arch-layer-title" data-i18n="a3.head">Streaming Engine · zreel-engine (9 Rust source files · 127.0.0.1 Bearer-isolated)</div>
+            <div class="arch-nodes">
+              <div class="arch-node"><strong data-i18n="a3.n1t">librqbit P2P Streamer</strong><span data-i18n="a3.n1d">TCP + uTP listener, 256 peers, head/tail piece priority, HTTP 206 Range playback</span></div>
+              <div class="arch-node"><strong data-i18n="a3.n2t">HLS Ad-Stripping Proxy</strong><span data-i18n="a3.n2d">Live m3u8 rewriting to strip discontinuity ad segments &amp; lossless MP4 archival</span></div>
+              <div class="arch-node"><strong>SQLite WAL + FTS5 / Keychain</strong><span data-i18n="a3.n3d">Zero-server local persistence, SHA-256 poster disk LRU cache &amp; dominant color extraction</span></div>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="performance">
+    <section id="performance" class="deferred-section">
       <div class="container">
         <div class="sec-head">
-          <div class="sec-tag">Engineering &amp; Benchmarks</div>
-          <h2>关键工程指标与验证</h2>
-          <p>覆盖解析准确性、数据库批量查询、音视频 DSP、ZIP 漫画归档与 Rust Sidecar 通信的 51 项自动化测试。</p>
+          <div class="sec-tag" data-i18n="perf.tag">Engineering &amp; Benchmarks</div>
+          <h2 data-i18n="perf.title">Measured Metrics &amp; Verification</h2>
+          <p data-i18n="perf.sub">Backed by 51 automated tests covering filename parsing, batch SQLite queries, audio/video DSP, ZIP comic archives, and Rust sidecar communication.</p>
         </div>
 
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>工程维度</th>
-                <th>核心实现方案</th>
-                <th>实测指标</th>
+                <th data-i18n="perf.h1">Dimension</th>
+                <th data-i18n="perf.h2">Implementation</th>
+                <th data-i18n="perf.h3">Measured Result</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>片库批量装配查询</strong></td>
-                <td>SQLite WAL 模式 + 消除 N+1 批量聚合（含评分、片源、分集与演职员反查）</td>
-                <td><span class="badge-ok">500 部影片 &lt; 150 ms</span></td>
+                <td><strong data-i18n="p1.k">Batch Library Assembly</strong></td>
+                <td data-i18n="p1.v">SQLite WAL mode with N+1-free batch aggregation (ratings, sources, episodes &amp; cast)</td>
+                <td><span class="badge-ok" data-i18n="p1.r">500 titles &lt; 150 ms</span></td>
               </tr>
               <tr>
-                <td><strong>片名解析基准评测</strong></td>
-                <td>200 组真实中英文发行版样本（4K/DV/HDR10+/多季/网站前缀）自动化评测</td>
-                <td><span class="badge-ok">准确率 ≥ 96% · &lt; 5 ms/条</span></td>
+                <td><strong data-i18n="p2.k">Filename Parser Benchmark</strong></td>
+                <td data-i18n="p2.v">200 real bilingual release samples (4K / DV / HDR10+ / multi-season / site prefixes)</td>
+                <td><span class="badge-ok" data-i18n="p2.r">≥ 96% accuracy · &lt; 5 ms</span></td>
               </tr>
               <tr>
-                <td><strong>P2P 边下边播调度</strong></td>
-                <td>Rust <code>librqbit</code> <code>peer_limit=256</code>、<code>request_window=256</code>、6s 快速连接与动态公网 Tracker</td>
-                <td><span class="badge-ok">HTTP 206 Range 秒开拖拽</span></td>
+                <td><strong data-i18n="p3.k">P2P Sequential Scheduling</strong></td>
+                <td data-i18n-html="p3.v">Rust <code>librqbit</code> with <code>peer_limit=256</code>, <code>request_window=256</code>, 6s connect timeout &amp; public trackers</td>
+                <td><span class="badge-ok" data-i18n="p3.r">HTTP 206 instant seek</span></td>
               </tr>
               <tr>
-                <td><strong>115 同步广告过滤</strong></td>
-                <td>体积阈值（电影 ≥150MB / 剧集 ≥40MB）+ 时长阈值（≥10m / ≥3m）+ 伴随小文件剔除</td>
-                <td><span class="badge-ok">零广告/特典误入库</span></td>
+                <td><strong data-i18n="p4.k">115 Sync Ad Filtering</strong></td>
+                <td data-i18n="p4.v">Size thresholds (movies ≥150 MB / TV ≥40 MB) + duration thresholds (≥10m / ≥3m) + companion file pruning</td>
+                <td><span class="badge-ok" data-i18n="p4.r">Zero ads / extras imported</span></td>
               </tr>
               <tr>
-                <td><strong>离线评分索引</strong></td>
-                <td>流式解压同步 IMDb 官方 <code>title.ratings.tsv.gz</code> 至本地 SQLite 主键索引</td>
-                <td><span class="badge-ok">174 万+ 条毫秒级离线反查</span></td>
+                <td><strong data-i18n="p5.k">Offline Ratings Index</strong></td>
+                <td data-i18n-html="p5.v">Streaming decompression of official IMDb <code>title.ratings.tsv.gz</code> into a local SQLite primary index</td>
+                <td><span class="badge-ok" data-i18n="p5.r">1.74M+ rows · sub-ms lookup</span></td>
               </tr>
               <tr>
-                <td><strong>自动化测试覆盖</strong></td>
-                <td><code>ZReelCoreTests</code>（SwiftPM）+ Rust <code>cargo test</code> 持续集成 CI</td>
-                <td><span class="badge-ok">51 / 51 全绿通过</span></td>
+                <td><strong data-i18n="p6.k">Automated Test Suite</strong></td>
+                <td data-i18n-html="p6.v"><code>ZReelCoreTests</code> (SwiftPM) + Rust <code>cargo test</code> verification</td>
+                <td><span class="badge-ok" data-i18n="p6.r">51 / 51 passing</span></td>
               </tr>
             </tbody>
           </table>
@@ -953,57 +1606,96 @@
       </div>
     </section>
 
-    <section id="quickstart">
+    <section id="quickstart" class="deferred-section">
       <div class="container">
         <div class="sec-head">
-          <div class="sec-tag">Quick Start</div>
-          <h2>源码构建与一键打包 macOS 应用</h2>
-          <p>需要 macOS 14.0+（Xcode 15+ / Swift 5.9+）与 Rust 工具链；默认零第三方 Swift 包依赖即可完成构建。</p>
+          <div class="sec-tag" data-i18n="qs.tag">Quick Start</div>
+          <h2 data-i18n="qs.title">Build from Source &amp; Package for macOS</h2>
+          <p data-i18n="qs.sub">Requires macOS 14.0+ (Xcode 15+ / Swift 5.9+) and the Rust toolchain. Zero third-party Swift package dependencies required by default.</p>
         </div>
 
         <div class="split-grid">
           <div class="code-panel">
-            <h3>从源码构建并打包 <code>ZReel.app</code> 与 <code>ZReel.dmg</code></h3>
-            <pre><code># 1. 克隆仓库
+            <h3 data-i18n-html="qs.leftTitle">Build &amp; bundle <code>ZReel.app</code> and <code>ZReel.dmg</code></h3>
+            <div class="terminal-box">
+              <div class="terminal-bar">
+                <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>zsh — ZReel</span>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="buildSnippet" aria-label="Copy build commands" data-i18n-aria="copy.buildAria">
+                    <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                    </svg>
+                    <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                  </button>
+                  <span class="copy-tip" role="status"></span>
+                </span>
+              </div>
+              <pre tabindex="0"><code id="buildSnippet"><span class="code-comment" data-i18n="qs.c1"># 1. Clone the repository</span>
 git clone https://github.com/KaelZhang321/ZReel.git
 cd ZReel
 
-# 2. 运行 Rust Sidecar 与 SwiftCore 全量单元测试
+<span class="code-comment" data-i18n="qs.c2"># 2. Run Rust sidecar &amp; SwiftCore unit tests</span>
 (cd engine &amp;&amp; cargo test)
 (cd macos &amp;&amp; swift test)
 
-# 3. 一键打包原生 ZReel.app（内嵌 Rust 引擎与静态 ffmpeg）与 ZReel.dmg
+<span class="code-comment" data-i18n="qs.c3"># 3. Bundle ZReel.app (Rust + static ffmpeg) &amp; ZReel.dmg</span>
 ./macos/scripts/build-app.sh
 open macos/dist/ZReel.app</code></pre>
+            </div>
           </div>
 
           <div class="code-panel">
-            <h3>安装提示与可选增强配置</h3>
+            <h3 data-i18n="qs.rightTitle">Setup Notes &amp; Optional Enhancements</h3>
             <ol class="step-list">
-              <li><strong>首次启动解除隔离属性</strong>：开源本地打包采用 Ad-hoc 签名，若遇 macOS 提示“无法验证开发者”，可执行 <code>xattr -dr com.apple.quarantine /Applications/ZReel.app</code>。</li>
-              <li><strong>零 Key 开箱刮削</strong>：默认直接启用豆瓣 + IMDb 免 Key 补全与 IMDb 离线评分库；如需更丰富的中文剧情与剧照，可在设置中选填免费 TMDB / OMDb API Key（仅存于本机 Keychain）。</li>
-              <li><strong>115 网盘安全集成</strong>：所有 115 Cookie 均由 macOS Keychain 加密托管，不上传任何第三方服务器；支持一键按 115 目录结构统一片名与展开多季选集。</li>
-              <li><strong>本地数据安全</strong>：片库与观影进度均存于 <code>~/Library/Application Support/ZReel/</code>，升级覆盖不会丢失数据。</li>
+              <li>
+                <span data-i18n-html="qs.s1"><strong>First-launch Gatekeeper note</strong>: Local builds are ad-hoc signed. If macOS says the developer cannot be verified, clear the quarantine attribute:</span>
+                <div class="copyable-inline">
+                  <pre tabindex="0"><code id="xattrSnippet">xattr -dr com.apple.quarantine /Applications/ZReel.app</code></pre>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="xattrSnippet" aria-label="Copy quarantine command" data-i18n-aria="copy.xattrAria">
+                      <svg class="icon-copy" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                      </svg>
+                      <svg class="icon-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                    </button>
+                    <span class="copy-tip" role="status"></span>
+                  </span>
+                </div>
+              </li>
+              <li data-i18n-html="qs.s2"><strong>Zero-key metadata out of the box</strong>: Douban + IMDb enrichment and the offline IMDb ratings index work immediately. Optionally add free TMDB / OMDb API keys in Settings (stored strictly in macOS Keychain).</li>
+              <li data-i18n-html="qs.s3"><strong>Private 115 Cloud Drive integration</strong>: Cookies are encrypted in macOS Keychain and never uploaded to third-party servers. Supports one-click folder-assisted title unification and multi-season episode expansion.</li>
+              <li data-i18n-html="qs.s4"><strong>Local data safety</strong>: Your SQLite library and watch history live in <code>~/Library/Application Support/ZReel/</code>, safely preserved across app upgrades.</li>
             </ol>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="sponsor">
+    <section id="sponsor" class="deferred-section">
       <div class="container">
         <div class="sponsor-box">
-          <div class="sec-tag">Support &amp; Sponsor</div>
-          <h2 style="margin: 0 0 10px;">赞助支持 ZReel 持续开源演进</h2>
-          <p style="margin: 0 auto 22px; max-width: 640px; color: var(--text-2); font-size: 15px;">
-            ZReel 基于 MIT 协议永久免费开源，<strong>无广告、无内购、无追踪 SDK</strong>。如果你的私人观影体验因它而变得更好，欢迎点亮 Star 或在爱发电请作者喝杯咖啡，支持原生 macOS 播放内核、Rust 流媒体与多端同步持续进化。
+          <div class="sec-tag" data-i18n="sp.tag">Support &amp; Sponsor</div>
+          <h2 data-i18n="sp.title">Support ZReel's Open-Source Development</h2>
+          <p data-i18n-html="sp.desc">
+            ZReel is free and open source under the MIT License — <strong>no ads, no paywalls, and no telemetry SDKs</strong>. If it elevates your personal movie nights, consider starring the repo or buying the author a coffee on Afdian to fuel future playback, Rust streaming, and sync updates.
           </p>
-          <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 12px;">
+          <div class="sponsor-actions">
             <a class="btn btn-primary" href="https://ifdian.net/a/kaelzhang" target="_blank" rel="noopener noreferrer">
-              ❤️ 爱发电支持作者
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+              </svg>
+              <span data-i18n="sp.afdian">Sponsor on Afdian</span>
             </a>
             <a class="btn btn-secondary" href="https://github.com/KaelZhang321/ZReel" target="_blank" rel="noopener noreferrer">
-              ⭐ 前往 GitHub 点亮 Star
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+              </svg>
+              <span data-i18n="sp.star">Star on GitHub</span>
             </a>
           </div>
         </div>
@@ -1013,16 +1705,17 @@ open macos/dist/ZReel.app</code></pre>
 
   <footer>
     <div class="container footer-inner">
-      <div>
-        <strong>ZReel</strong> · MIT License 开源发布 · 通用本地媒体库、浏览器与 BitTorrent 客户端，不内置或托管任何版权资源，请合法合规使用。
+      <div class="footer-note" data-i18n-html="footer.note">
+        <strong>ZReel</strong> · Released under the MIT License · A general-purpose local media library, browser, and BitTorrent client. It does not bundle or host any copyrighted content; please use lawfully.
       </div>
       <div class="footer-links">
         <a href="https://github.com/KaelZhang321/ZReel" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="prototype/zreel-darkroom-prototype.html" target="_blank" rel="noopener noreferrer">交互原型</a>
-        <a href="https://github.com/KaelZhang321/ZReel/blob/main/docs/PRD.md" target="_blank" rel="noopener noreferrer">PRD 文档</a>
-        <a href="https://github.com/KaelZhang321/ZReel/blob/main/docs/UI_UX_DESIGN.md" target="_blank" rel="noopener noreferrer">UI/UX 规范</a>
-        <a href="https://ifdian.net/a/kaelzhang" target="_blank" rel="noopener noreferrer">❤️ 赞助支持</a>
+        <a href="prototype/zreel-darkroom-prototype.html" target="_blank" rel="noopener noreferrer" data-i18n="footer.proto">Prototype</a>
+        <a href="https://github.com/KaelZhang321/ZReel/blob/main/docs/PRD.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.prd">PRD</a>
+        <a href="https://github.com/KaelZhang321/ZReel/blob/main/docs/UI_UX_DESIGN.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.uiux">UI/UX Spec</a>
+        <a href="https://ifdian.net/a/kaelzhang" target="_blank" rel="noopener noreferrer" data-i18n="footer.sponsor">Sponsor</a>
         <a href="https://github.com/KaelZhang321/ZReel/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+        <a href="#" data-i18n="footer.top">Back to top ↑</a>
       </div>
     </div>
   </footer>
@@ -1030,68 +1723,403 @@ open macos/dist/ZReel.app</code></pre>
   <!-- Native light-dismiss modal dialog for full-size screenshot preview -->
   <dialog id="shotDialog" closedby="any" aria-labelledby="shotTitle">
     <div class="dialog-head">
-      <h3 id="shotTitle">界面预览</h3>
-      <form method="dialog">
-        <button class="icon-btn" type="submit" aria-label="关闭预览">✕</button>
-      </form>
+      <div class="dialog-head-left">
+        <span id="shotCounter" class="dialog-counter">1 / 6</span>
+        <h3 id="shotTitle">Screenshot Preview</h3>
+      </div>
+      <div class="dialog-controls">
+        <button id="shotPrev" class="icon-btn" type="button" aria-label="Previous screenshot" data-i18n-aria="dlg.prev">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <button id="shotNext" class="icon-btn" type="button" aria-label="Next screenshot" data-i18n-aria="dlg.next">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+        <button id="shotClose" class="icon-btn" type="button" aria-label="Close preview" data-i18n-aria="dlg.close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
     </div>
     <div class="dialog-img-wrap">
-      <img id="shotPreviewImg" src="screenshots/01-darkroom-library.png" alt="界面大图预览" width="1280" height="800" fetchpriority="low">
+      <img id="shotPreviewImg" src="screenshots/01-darkroom-library.png" alt="Full-size screenshot preview" width="1280" height="800" fetchpriority="low">
     </div>
     <p id="shotCaption" class="dialog-caption"></p>
   </dialog>
 
   <script>
-    // 1. Two-state dark/light theme toggle following modern color-scheme <meta> pattern
     (() => {
-      const meta = document.querySelector('meta[name="color-scheme"]');
-      const toggle = document.getElementById('themeToggle');
-      const mql = window.matchMedia('(prefers-color-scheme: dark)');
+      // 1. Bilingual i18n (default: English; instant toggle EN / 中文; ?lang= & localStorage persisted)
+      const I18N_ZH = {
+        metaTitle: 'ZReel v1.6 — 本地优先 macOS 暗房胶片私人影院 × 115 云盘 × Rust P2P 边下边播',
+        metaDesc: 'ZReel 是一款开源原生 macOS（SwiftUI + Rust Sidecar）暗房胶片私人影院：集 35mm 胶片影库、115 网盘多季剧集同步、Rust librqbit 边下边播、HLS 广告剔除代理、零 API Key 豆瓣/IMDb 评分、IPTV EPG 与暗房 ZIP/CBZ 漫画阅读于一体。',
+        skip: '跳至正文内容',
+        'nav.aria': '主导航',
+        'nav.mobileAria': '页面分区导航',
+        'nav.features': '核心特性',
+        'nav.screenshots': '界面预览',
+        'nav.architecture': '系统架构',
+        'nav.performance': '工程指标',
+        'nav.quickstart': '构建与配置',
+        'nav.sponsor': '赞助支持',
+        'nav.build': '下载 / 构建',
+        'lang.aria': '切换语言',
+        'theme.aria': '切换明暗主题',
+        'theme.toLight': '切换到浅色模式',
+        'theme.toDark': '切换到深色模式',
+        'hero.e1': 'macOS 14+ 原生 SwiftUI',
+        'hero.e3': '115 云盘多季同步',
+        'hero.e4': 'MIT 永久开源',
+        'hero.title': '为影迷打造的<br><span class="hero-gradient">暗房胶片私人影院工作站</span>',
+        'hero.sub': '将 35mm 暗房胶片影库、115 网盘多季剧集自动归集、Rust P2P 边下边播、HLS 广告切片剔除代理、零 API Key 豆瓣/IMDb 评分、IPTV 直播与暗房 ZIP/CBZ 漫画阅读融为一体，100% 本地优先。',
+        'hero.ctaGithub': '前往 GitHub 仓库',
+        'hero.ctaProto': '在线体验交互原型',
+        'hero.ctaBuild': '源码构建 .app / .dmg',
+        'hero.ctaSponsor': '爱发电支持作者',
+        'hero.imgAlt': 'ZReel v1.6 暗房胶片私人影院全景预览',
+        'm1.val': '174 万+',
+        'm1.label': 'IMDb 官方离线评分索引',
+        'm2.label': 'Rust librqbit 顺序边下边播',
+        'm3.val': '72 文件',
+        'm4.label': '核心单元测试全通过',
+        'feat.tag': '核心能力',
+        'feat.title': '六大暗房影院核心引擎',
+        'feat.sub': '打破传统影库、磁力下载、云盘播放器、直播与漫画阅读割裂的体验，一套原生 macOS 界面全部搞定。',
+        'f1.title': '35mm 暗房胶片影库 × 零 Key 刮削',
+        'f1.desc': '全幅 35mm 胶片导览带、网格与年份时间线三视图，1:N 聚合本地硬盘、115 云端与磁力多片源。无需 API Key 即可联动豆瓣 + IMDb + 174 万条离线评分库补全海报、演职员与三元评分票根。',
+        'f1.c2': '智能动态片单',
+        'f1.c3': '反查导演/主演',
+        'f2.title': '115 网盘多季同步 & 文件夹辅助统一',
+        'f2.desc': '递归扫描 115 目录，按体积与时长自动剔除广告/特典/花絮小视频；智能识别 <code>SE01.01</code> / <code>S02E01</code> / <code>第一季第01集</code> 并按 115 剧集目录统一合集，右键即可对照目录路径一键改名重匹配。',
+        'f2.c1': '115 原画秒播',
+        'f2.c2': '离线磁力推送',
+        'f2.c3': '分季选集展开',
+        'f3.title': 'Rust librqbit P2P 引擎 & 磁力猎手',
+        'f3.desc': '独立 Rust Sidecar 提供 HTTP 206 Range 边下边播，支持 256 Peers 并发、头尾分片优先调度、裸磁力 DHT/Tracker 双通道探测。内置 WKWebView 浏览器带广告拦截、X 光磁力雷达与豆瓣协同同步。',
+        'f3.c3': '边播边转存',
+        'f4.title': '影院级播放 × FFmpeg Remux × 10 段 EQ',
+        'f4.desc': '原生硬件解码配合内置 FFmpeg 无损实时 Remux 流畅播放 4K MKV/DTS；内置 10 段 Biquad 参数均衡器、夜间动态压缩、200% 软件增益、音频延迟校准、双语字幕自动挂载、A-B 复读与跳过片头片尾。',
+        'f4.c3': 'IINA / mpv 键位',
+        'f5.title': '发现榜单 × HLS 去广告代理 × IPTV EPG',
+        'f5.desc': '内置豆瓣/Bangumi 热门发现与 Apple CMS 点播聚合；Rust 本地代理实时剥离 HLS <code>#EXT-X-DISCONTINUITY</code> 插播广告并支持离线导出纯净 MP4；支持 M3U 电视直播与 XMLTV 实时节目单。',
+        'f5.c1': 'HLS 广告剔除',
+        'f5.c2': '离线 MP4 归档',
+        'f6.title': '暗房 ZIP/CBZ 漫画 & 跨设备生态同步',
+        'f6.desc': '支持批量递归导入 ZIP/CBZ 漫画包，原生零解压内存读图、自然页序排序、单页/双页日漫/条漫滚动阅读；内置 iCloud Drive / WebDAV 快照同步、Kodi/Jellyfin <code>.nfo</code> 导出与 DLNA 投屏。',
+        'f6.c1': 'ZIP / CBZ 阅读',
+        'shots.tag': '界面预览',
+        'shots.title': '暗房胶片界面预览',
+        'shots.sub': '点击任意截图可放大查看高清细节，支持点击左右箭头或使用键盘方向键快速切换。',
+        'shots.note': '所有画面均采用脱敏示例数据，按 ZReel 原生 macOS 暗房视觉规范渲染。',
+        's1.alt': '35mm 暗房影库与多源评分墙',
+        's1.title': '1. 35mm 暗房影库 & 多源评分墙',
+        's1.desc': '胶片灯箱 / 网格 / 时间线切换 · 智能动态片单 · IMDb + 豆瓣双评分',
+        's2.alt': '115 云盘多季分集与文件夹辅助改名',
+        's2.title': '2. 115 多季分集 & 文件夹辅助纠偏',
+        's2.desc': '广告/时长双重过滤 · 分季选集一键展开 · 115 路径参考改名匹配',
+        's3.alt': '影院剧场与 10 段 Audio DSP',
+        's3.title': '3. 影院剧场 & 10 段 Audio DSP',
+        's3.desc': 'FFmpeg 实时 Remux · 10 段 EQ / 200% 增益 · 双语字幕 & 跳过片头片尾',
+        's4.alt': 'X 光磁力猎手浏览器',
+        's4.title': '4. 磁力猎手浏览器 & 豆瓣协同同步',
+        's4.desc': '广告过滤 · 页面磁力/InfoHash 自动嗅探 · 一键边下边播或推送 115',
+        's5.alt': '热门发现、HLS 去广告代理与 IPTV EPG',
+        's5.title': '5. 热门发现 × HLS 去广告 × IPTV EPG',
+        's5.desc': '豆瓣/Bangumi 发现 · Rust HLS 广告剔除 · M3U 直播与实时节目单',
+        's6.alt': '暗房漫画阅读器与跨设备同步',
+        's6.title': '6. 暗房 ZIP/CBZ 漫画 & 跨设备同步',
+        's6.desc': '零解压直读漫画 · iCloud / WebDAV 同步 · Kodi .nfo 导出与 DLNA 投屏',
+        'arch.tag': '系统架构',
+        'arch.title': 'SwiftUI 原生前端 × Rust 流媒体 Sidecar 架构',
+        'arch.sub': '所有片库元数据与观影进度均存于本地 SQLite（FTS5 全文检索），敏感 Cookie/API Key 仅存于 macOS Keychain。',
+        'arch.c1': 'Swift Concurrency · Async/Await · 零第三方 Swift 依赖',
+        'arch.c2': '127.0.0.1 本地回环 HTTP · Bearer Token 鉴权 · Range 206 流式传输',
+        'a1.head': '表现层 · ZReelApp（27 个 SwiftUI / AppKit 原生视图与状态模块）',
+        'a1.n1t': '放映室 & 35mm 胶片带',
+        'a1.n1d': 'Light Table / Grid / Timeline 三视图、动态环境光、片名改名纠偏弹窗',
+        'a1.n2t': '影院剧场 & 悬浮微窗',
+        'a1.n2d': 'AVPlayer/KSPlayer 抽象层、10 段 EQ 控制台、分季切集与跳片头',
+        'a1.n3t': '磁力猎手 / 发现 / IPTV',
+        'a1.n3d': 'WKWebView 广告过滤与嗅探雷达、豆瓣/Bangumi 发现、M3U + EPG',
+        'a1.n4t': '暗房漫画阅读器',
+        'a1.n4d': 'ZIP / CBZ 批量递归导入、单页/双页/条漫模式与页码断点记忆',
+        'a2.head': '核心业务层 · ZReelCore（36 个无第三方强依赖 Swift 模块）',
+        'a2.n1t': '智能片名与剧集引擎',
+        'a2.n1d': 'MediaFilenameParser + EpisodeOrderingService（SE01.01 / SxxExx / 中式集号）',
+        'a2.n2t': '零 Key 多源元数据',
+        'a2.n2d': 'DoubanSyncService + IMDbLookupService + 174 万离线库 + 可选 TMDB/OMDb',
+        'a2.n3t': '115 云盘与本地目录',
+        'a2.n3d': 'Cloud115Service 递归扫描、时长/广告过滤、文件夹统一、FSEvents 监听',
+        'a2.n4t': 'Audio DSP & 生态互通',
+        'a2.n4d': '10 段 Biquad EQ、FFmpegRemuxStreamBridge、DLNA 投屏、iCloud/WebDAV/.nfo',
+        'a3.head': '流媒体引擎层 · zreel-engine（9 个 Rust 源文件 · 本地 127.0.0.1 Bearer Token 隔离）',
+        'a3.n1t': 'librqbit P2P 流式引擎',
+        'a3.n1d': 'TCP+uTP 监听、256 Peers、头尾优先调度、HTTP 206 Range 边下边播',
+        'a3.n2t': 'HLS 广告切片剔除代理',
+        'a3.n2d': '实时重写 m3u8 剥离插播广告分片、离线 MP4 无损归档',
+        'a3.n3d': '本地零中心服务器持久化、SHA-256 海报磁盘 LRU 缓存与主色提取',
+        'perf.tag': '工程与基准',
+        'perf.title': '关键工程指标与验证',
+        'perf.sub': '覆盖解析准确性、数据库批量查询、音视频 DSP、ZIP 漫画归档与 Rust Sidecar 通信的 51 项自动化测试。',
+        'perf.h1': '工程维度',
+        'perf.h2': '核心实现方案',
+        'perf.h3': '实测指标',
+        'p1.k': '片库批量装配查询',
+        'p1.v': 'SQLite WAL 模式 + 消除 N+1 批量聚合（含评分、片源、分集与演职员反查）',
+        'p1.r': '500 部影片 < 150 ms',
+        'p2.k': '片名解析基准评测',
+        'p2.v': '200 组真实中英文发行版样本（4K/DV/HDR10+/多季/网站前缀）自动化评测',
+        'p2.r': '准确率 ≥ 96% · < 5 ms/条',
+        'p3.k': 'P2P 边下边播调度',
+        'p3.v': 'Rust <code>librqbit</code> <code>peer_limit=256</code>、<code>request_window=256</code>、6s 快速连接与动态公网 Tracker',
+        'p3.r': 'HTTP 206 Range 秒开拖拽',
+        'p4.k': '115 同步广告过滤',
+        'p4.v': '体积阈值（电影 ≥150MB / 剧集 ≥40MB）+ 时长阈值（≥10m / ≥3m）+ 伴随小文件剔除',
+        'p4.r': '零广告/特典误入库',
+        'p5.k': '离线评分索引',
+        'p5.v': '流式解压同步 IMDb 官方 <code>title.ratings.tsv.gz</code> 至本地 SQLite 主键索引',
+        'p5.r': '174 万+ 条毫秒级离线反查',
+        'p6.k': '自动化测试覆盖',
+        'p6.v': '<code>ZReelCoreTests</code>（SwiftPM）+ Rust <code>cargo test</code> 持续验证',
+        'p6.r': '51 / 51 全绿通过',
+        'qs.tag': '快速开始',
+        'qs.title': '源码构建与一键打包 macOS 应用',
+        'qs.sub': '需要 macOS 14.0+（Xcode 15+ / Swift 5.9+）与 Rust 工具链；默认零第三方 Swift 包依赖即可完成构建。',
+        'qs.leftTitle': '从源码构建并打包 <code>ZReel.app</code> 与 <code>ZReel.dmg</code>',
+        'qs.c1': '# 1. 克隆仓库',
+        'qs.c2': '# 2. 运行 Rust Sidecar 与 SwiftCore 全量单元测试',
+        'qs.c3': '# 3. 一键打包 ZReel.app（内嵌 Rust 与 ffmpeg）与 ZReel.dmg',
+        'qs.rightTitle': '安装提示与可选增强配置',
+        'qs.s1': '<strong>首次启动解除隔离属性</strong>：开源本地打包采用 Ad-hoc 签名，若遇 macOS 提示“无法验证开发者”，可执行：',
+        'qs.s2': '<strong>零 Key 开箱刮削</strong>：默认直接启用豆瓣 + IMDb 免 Key 补全与 IMDb 离线评分库；如需更丰富的中文剧情与剧照，可在设置中选填免费 TMDB / OMDb API Key（仅存于本机 Keychain）。',
+        'qs.s3': '<strong>115 网盘安全集成</strong>：所有 115 Cookie 均由 macOS Keychain 加密托管，不上传任何第三方服务器；支持一键按 115 目录结构统一片名与展开多季选集。',
+        'qs.s4': '<strong>本地数据安全</strong>：片库与观影进度均存于 <code>~/Library/Application Support/ZReel/</code>，升级覆盖不会丢失数据。',
+        'copy.buildAria': '复制构建命令',
+        'copy.xattrAria': '复制解除隔离命令',
+        'copy.ok': '已复制',
+        'copy.fail': '复制失败',
+        'sp.tag': '支持与赞助',
+        'sp.title': '赞助支持 ZReel 持续开源演进',
+        'sp.desc': 'ZReel 基于 MIT 协议永久免费开源，<strong>无广告、无内购、无追踪 SDK</strong>。如果你的私人观影体验因它而变得更好，欢迎点亮 Star 或在爱发电请作者喝杯咖啡，支持原生 macOS 播放内核、Rust 流媒体与多端同步持续进化。',
+        'sp.afdian': '爱发电支持作者',
+        'sp.star': '前往 GitHub 点亮 Star',
+        'footer.note': '<strong>ZReel</strong> · MIT License 开源发布 · 通用本地媒体库、浏览器与 BitTorrent 客户端，不内置或托管任何版权资源，请合法合规使用。',
+        'footer.proto': '交互原型',
+        'footer.prd': 'PRD 文档',
+        'footer.uiux': 'UI/UX 规范',
+        'footer.sponsor': '赞助支持',
+        'footer.top': '返回顶部 ↑',
+        'dlg.prev': '上一张截图',
+        'dlg.next': '下一张截图',
+        'dlg.close': '关闭预览',
+        'dlg.fallbackTitle': '界面预览'
+      };
 
-      const getStored = () => {
+      const I18N_EN = {
+        metaTitle: document.title,
+        metaDesc: document.querySelector('meta[name="description"]')?.content || '',
+        'copy.ok': 'Copied',
+        'copy.fail': 'Copy failed',
+        'dlg.fallbackTitle': 'Screenshot Preview'
+      };
+
+      const textEls = [...document.querySelectorAll('[data-i18n]')];
+      const htmlEls = [...document.querySelectorAll('[data-i18n-html]')];
+      const ariaEls = [...document.querySelectorAll('[data-i18n-aria]')];
+      const altEls = [...document.querySelectorAll('[data-i18n-alt]')];
+
+      // Capture default English strings directly from initial DOM
+      textEls.forEach((el) => { I18N_EN[el.dataset.i18n] = el.textContent; });
+      htmlEls.forEach((el) => { I18N_EN[el.dataset.i18nHtml] = el.innerHTML; });
+      ariaEls.forEach((el) => { I18N_EN[el.dataset.i18nAria] = el.getAttribute('aria-label') || ''; });
+      altEls.forEach((el) => { I18N_EN[el.dataset.i18nAlt] = el.getAttribute('alt') || ''; });
+
+      const metaDescEl = document.querySelector('meta[name="description"]');
+      const langButtons = [...document.querySelectorAll('[data-set-lang]')];
+      let currentLang = document.documentElement.dataset.lang === 'zh' ? 'zh' : 'en';
+      let onLangChange = () => {};
+
+      function t(key) {
+        return (currentLang === 'zh' ? I18N_ZH[key] : I18N_EN[key]) ?? I18N_EN[key] ?? '';
+      }
+
+      function applyLang(lang, { persist = false, syncUrl = false } = {}) {
+        currentLang = lang === 'zh' ? 'zh' : 'en';
+        document.documentElement.dataset.lang = currentLang;
+        document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+        document.title = t('metaTitle');
+        if (metaDescEl) metaDescEl.content = t('metaDesc');
+
+        textEls.forEach((el) => { el.textContent = t(el.dataset.i18n); });
+        htmlEls.forEach((el) => { el.innerHTML = t(el.dataset.i18nHtml); });
+        ariaEls.forEach((el) => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); });
+        altEls.forEach((el) => { el.setAttribute('alt', t(el.dataset.i18nAlt)); });
+
+        langButtons.forEach((btn) => {
+          btn.setAttribute('aria-pressed', String(btn.dataset.setLang === currentLang));
+        });
+
+        if (persist) {
+          try {
+            if (currentLang === 'en') {
+              localStorage.removeItem('zreel-lang');
+            } else {
+              localStorage.setItem('zreel-lang', currentLang);
+            }
+          } catch (_) {}
+        }
+
+        if (syncUrl) {
+          try {
+            const url = new URL(location.href);
+            if (url.searchParams.has('lang')) {
+              if (currentLang === 'en') url.searchParams.delete('lang');
+              else url.searchParams.set('lang', 'zh');
+              history.replaceState(null, '', url);
+            }
+          } catch (_) {}
+        }
+
+        onLangChange();
+      }
+
+      langButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          applyLang(btn.dataset.setLang, { persist: true, syncUrl: true });
+        });
+      });
+
+      window.addEventListener('storage', (e) => {
+        if (e.key === 'zreel-lang') {
+          applyLang(e.newValue === 'zh' ? 'zh' : 'en');
+        }
+      });
+
+      // Apply immediately on initial load if ?lang=zh or saved 'zh'
+      if (currentLang === 'zh') {
+        applyLang('zh');
+      }
+
+      // 2. Two-state dark/light theme toggle following <meta name="color-scheme"> pattern
+      const colorMeta = document.querySelector('meta[name="color-scheme"]');
+      const themeToggle = document.getElementById('themeToggle');
+      const mql = window.matchMedia('(prefers-color-scheme: dark)');
+      const getStoredTheme = () => {
         try { return localStorage.getItem('color-scheme'); } catch (_) { return null; }
       };
-      const getSystem = () => (mql.matches ? 'dark' : 'light');
+      const getSystemTheme = () => (mql.matches ? 'dark' : 'light');
 
-      toggle?.addEventListener('click', () => {
-        const current = getStored() || getSystem();
+      themeToggle?.addEventListener('click', () => {
+        const current = getStoredTheme() || getSystemTheme();
         const target = current === 'dark' ? 'light' : 'dark';
-        const sys = getSystem();
+        const sys = getSystemTheme();
         try {
           if (target === sys) {
             localStorage.removeItem('color-scheme');
-            meta.content = 'light dark';
+            colorMeta.content = 'light dark';
           } else {
             localStorage.setItem('color-scheme', target);
-            meta.content = target;
+            colorMeta.content = target;
           }
         } catch (_) {
-          meta.content = target;
+          colorMeta.content = target;
         }
       });
 
       window.addEventListener('storage', (e) => {
         if (e.key === 'color-scheme') {
-          meta.content = e.newValue ?? 'light dark';
+          colorMeta.content = e.newValue ?? 'light dark';
         }
       });
-    })();
 
-    // 2. Native <dialog closedby="any"> lightbox with mandatory Safari fallback
-    (() => {
+      // 3. Native <dialog closedby="any"> lightbox with top-layer exit fallback & prev/next controls
       const dialog = document.getElementById('shotDialog');
       const titleEl = document.getElementById('shotTitle');
+      const counterEl = document.getElementById('shotCounter');
       const imgEl = document.getElementById('shotPreviewImg');
       const capEl = document.getElementById('shotCaption');
+      const prevBtn = document.getElementById('shotPrev');
+      const nextBtn = document.getElementById('shotNext');
+      const closeBtn = document.getElementById('shotClose');
+      const cards = [...document.querySelectorAll('.shot-card')];
+      let activeIndex = 0;
 
-      document.querySelectorAll('.shot-card').forEach((btn) => {
+      function renderShot(index) {
+        activeIndex = (index + cards.length) % cards.length;
+        const card = cards[activeIndex];
+        const title = (currentLang === 'zh' ? card.dataset.titleZh : card.dataset.titleEn) || t('dlg.fallbackTitle');
+        const desc = (currentLang === 'zh' ? card.dataset.descZh : card.dataset.descEn) || '';
+        counterEl.textContent = `${activeIndex + 1} / ${cards.length}`;
+        titleEl.textContent = title;
+        imgEl.src = card.dataset.src;
+        imgEl.alt = title;
+        capEl.textContent = desc;
+      }
+
+      onLangChange = () => {
+        if (dialog.open) renderShot(activeIndex);
+      };
+
+      let supportsDisplayTransition;
+      function canTransitionDisplay() {
+        if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+        if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
+          return false;
+        }
+        const probe = document.createElement('div');
+        probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+        document.body.appendChild(probe);
+        getComputedStyle(probe).display;
+        probe.style.display = 'none';
+        supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+        probe.remove();
+        return supportsDisplayTransition;
+      }
+
+      function supportsTopLayerExit() {
+        return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
+      }
+
+      async function closeTopLayer(element) {
+        if (!element.open) return;
+        if (!supportsTopLayerExit()) {
+          element.setAttribute('data-closing', '');
+          const animations = element.getAnimations({ subtree: true });
+          if (animations.length > 0) {
+            await Promise.race([
+              Promise.allSettled(animations.map((a) => a.finished)),
+              new Promise((r) => setTimeout(r, 2000))
+            ]);
+          }
+          if (!element.hasAttribute('data-closing')) return;
+          element.removeAttribute('data-closing');
+        }
+        element.close();
+      }
+
+      cards.forEach((btn, idx) => {
         btn.addEventListener('click', () => {
-          titleEl.textContent = btn.dataset.title || '界面预览';
-          imgEl.src = btn.dataset.src;
-          imgEl.alt = btn.dataset.title || '界面预览';
-          capEl.textContent = btn.dataset.desc || '';
-          dialog.showModal();
+          dialog.removeAttribute('data-closing');
+          renderShot(idx);
+          if (!dialog.open) dialog.showModal();
         });
+      });
+
+      prevBtn?.addEventListener('click', () => renderShot(activeIndex - 1));
+      nextBtn?.addEventListener('click', () => renderShot(activeIndex + 1));
+      closeBtn?.addEventListener('click', () => closeTopLayer(dialog));
+
+      dialog.addEventListener('keydown', (event) => {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          renderShot(activeIndex - 1);
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          renderShot(activeIndex + 1);
+        }
+      });
+
+      dialog.addEventListener('cancel', (event) => {
+        event.preventDefault();
+        closeTopLayer(dialog);
       });
 
       if (!('closedBy' in HTMLDialogElement.prototype)) {
@@ -1104,7 +2132,55 @@ open macos/dist/ZReel.app</code></pre>
             rect.left <= event.clientX &&
             event.clientX <= rect.left + rect.width
           );
-          if (!inBox) dialog.close();
+          if (!inBox) closeTopLayer(dialog);
+        });
+      }
+
+      // 4. Copy button via Invoker Commands (command/commandfor) with single-path fallback
+      const copyTimers = new WeakMap();
+      let lastCopyMessage = '';
+
+      function reportCopy(button, ok) {
+        const tip = button.nextElementSibling;
+        clearTimeout(copyTimers.get(button));
+        button.removeAttribute('data-copied');
+        button.removeAttribute('data-failed');
+        let message = ok ? t('copy.ok') : t('copy.fail');
+        if (message === lastCopyMessage) message += '\u00A0';
+        lastCopyMessage = message;
+        if (tip) tip.textContent = '';
+        void button.offsetWidth;
+        button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+        requestAnimationFrame(() => { if (tip) tip.textContent = message; });
+        copyTimers.set(button, setTimeout(() => {
+          button.removeAttribute('data-copied');
+          button.removeAttribute('data-failed');
+          if (tip) tip.textContent = '';
+        }, 2000));
+      }
+
+      async function copyTarget(button, target) {
+        const text = target.matches('input, textarea') ? target.value : target.innerText.trim();
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          reportCopy(button, true);
+        } catch (_) {
+          reportCopy(button, false);
+        }
+      }
+
+      if ('CommandEvent' in window) {
+        document.addEventListener('command', (event) => {
+          if (event.command === '--copy') copyTarget(event.source, event.target);
+        }, true);
+      } else {
+        document.addEventListener('click', (event) => {
+          if (event.defaultPrevented) return;
+          const button = event.target.closest('button[command="--copy"]');
+          if (!button) return;
+          const target = document.getElementById(button.getAttribute('commandfor'));
+          if (target) copyTarget(button, target);
         });
       }
     })();
