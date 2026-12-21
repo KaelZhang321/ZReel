@@ -1,0 +1,9 @@
+# ZReel
+
+> An open-source, local-first personal theater and media library for macOS.
+
+ZReel combines a film-strip media library, 115 Cloud Drive multi-season sync, Rust P2P streaming, a theater player, IPTV with EPG, and a ZIP/CBZ comic reader. It uses a native SwiftUI frontend and a Rust streaming sidecar.
+
+## Official links
+- [Website](https://kaelzhang321.github.io/ZReel/): Features, screenshots, and build instructions.
+- [Source repository](https://github.com/KaelZhang321/ZReel): Official project source.
